@@ -1,0 +1,192 @@
+id = "lucas.multichat"
+name = "Multi Chat"
+version = "0.3.12"
+description = "One chat panel for any AI: Google Gemini, Anthropic Claude, OpenAI, OpenRouter, DeepSeek, Groq, Mistral, Ollama and your own OpenAI-compatible endpoints. Switch provider and model per message, attach the open file or selection, keep local history."
+authors = ["Lucas Barbosa"]
+license = "MIT"
+change-notes = "0.1.1: site mode (open once per conversation, answer comes back from the clipboard), apply code to the open file, Google sign-in, retries and fallback model."
+categories = ["ai", "tools"]
+icon = "icon.svg"
+icon-dark = "icon-dark.svg"
+engines.openidea = "^1.22"
+wasm = "dist/plugin.wasm"
+activation = ["on-view:chat", "on-command:*", "on-event:settings-changed"]
+
+[capabilities]
+required = ["secrets", "storage"]
+optional = [
+  "net:generativelanguage.googleapis.com",
+  "net:api.anthropic.com",
+  "net:api.openai.com",
+  "net:openrouter.ai",
+  "net:api.deepseek.com",
+  "net:api.groq.com",
+  "net:api.mistral.ai",
+  "net:oauth2.googleapis.com",
+  "net:127.0.0.1",
+  "net:setting:custom1Url",
+  "net:setting:custom2Url",
+  "net:setting:custom3Url",
+  "editor.read",
+  "editor.write",
+  "project.read",
+  "project.write",
+  "clipboard",
+  "clipboard.read",
+]
+
+[capabilities.reasons]
+"secrets" = "Keep your API keys in the OS keychain; the plugin never reads them."
+"storage" = "Keep local chat history and your provider/model choice."
+"net:generativelanguage.googleapis.com" = "Talk to Google Gemini."
+"net:api.anthropic.com" = "Talk to Anthropic Claude."
+"net:api.openai.com" = "Talk to OpenAI."
+"net:openrouter.ai" = "Talk to OpenRouter."
+"net:api.deepseek.com" = "Talk to DeepSeek."
+"net:api.groq.com" = "Talk to Groq."
+"net:api.mistral.ai" = "Talk to Mistral."
+"net:oauth2.googleapis.com" = "Sign in with your Google account and renew the login."
+"net:127.0.0.1" = "Talk to a local server such as Ollama or LM Studio."
+"net:setting:custom1Url" = "Talk to the custom provider 1 you configured."
+"net:setting:custom2Url" = "Talk to the custom provider 2 you configured."
+"net:setting:custom3Url" = "Talk to the custom provider 3 you configured."
+"editor.read" = "Attach the open file or selection to a message when you ask."
+"project.write" = "Create a new file in your project from a code block, only when you press Create file. Never replaces a file without asking."
+"project.read" = "Edit an attached file that is open but not in front, or open it, when you press Apply."
+"editor.write" = "Apply a code block from an answer to the open file, only when you press Apply."
+"clipboard.read" = "Bring the answer you copied from a chat website back into the panel."
+"clipboard" = "Copy a code block when the sandboxed page cannot use the system clipboard."
+
+[[contributes.views]]
+id = "chat"
+title = "Multi Chat"
+icon = "icon.svg"
+location = "right"
+web = "web/index.html"
+header = "none"
+
+[[contributes.commands]]
+id = "open"
+title = "Multi Chat: Open"
+category = "Multi Chat"
+icon = "icon.svg"
+
+[[contributes.commands]]
+id = "paste-reply"
+title = "Multi Chat: Bring the copied answer"
+category = "Multi Chat"
+
+[[contributes.commands]]
+id = "new-chat"
+title = "Multi Chat: New Chat"
+category = "Multi Chat"
+
+[[contributes.commands]]
+id = "settings"
+title = "Multi Chat: Settings and API Keys"
+category = "Multi Chat"
+
+[[contributes.menus]]
+menu = "mainToolbar"
+command = "open"
+
+[[contributes.menus]]
+menu = "editor.title"
+command = "open"
+
+[[contributes.menus]]
+menu = "tools"
+command = "open"
+
+[[contributes.menus]]
+menu = "tools"
+command = "paste-reply"
+
+[[contributes.menus]]
+menu = "tools"
+command = "new-chat"
+
+[[contributes.keymaps]]
+command = "open"
+key = "Ctrl+Alt+J"
+mac = "Meta+Alt+J"
+
+[[contributes.keymaps]]
+command = "paste-reply"
+key = "Ctrl+Alt+V"
+mac = "Meta+Alt+V"
+
+[[contributes.keymaps]]
+command = "new-chat"
+key = "Ctrl+Alt+N"
+mac = "Meta+Alt+N"
+
+[[contributes.statusBar]]
+id = "multichat"
+text = "AI Chat"
+icon = "icon.svg"
+tooltip = "Multi Chat: open"
+command = "open"
+
+[contributes.settings]
+title = "Multi Chat"
+
+[[contributes.settings.pages]]
+id = "general"
+title = "Chat"
+schema = "settings/general.json"
+
+[[contributes.secrets]]
+name = "key-gemini"
+label = "Google Gemini API key"
+description = "Free key from aistudio.google.com/apikey."
+
+[[contributes.secrets]]
+name = "oauth-gemini"
+label = "Google login token (managed)"
+description = "Filled in by Multi Chat when you sign in with Google. Use the Sign in button in the chat panel instead of typing here."
+
+[[contributes.secrets]]
+name = "key-anthropic"
+label = "Anthropic (Claude) API key"
+description = "From console.anthropic.com. Separate from a Claude.ai subscription."
+
+[[contributes.secrets]]
+name = "key-openai"
+label = "OpenAI API key"
+description = "From platform.openai.com/api-keys. Separate from a ChatGPT subscription."
+
+[[contributes.secrets]]
+name = "key-openrouter"
+label = "OpenRouter API key"
+description = "From openrouter.ai/keys; one key reaches many models."
+
+[[contributes.secrets]]
+name = "key-deepseek"
+label = "DeepSeek API key"
+description = "From platform.deepseek.com."
+
+[[contributes.secrets]]
+name = "key-groq"
+label = "Groq API key"
+description = "From console.groq.com/keys."
+
+[[contributes.secrets]]
+name = "key-mistral"
+label = "Mistral API key"
+description = "From console.mistral.ai."
+
+[[contributes.secrets]]
+name = "key-custom-1"
+label = "Custom provider 1 key"
+description = "Key for the endpoint set under Settings › Multi Chat › Custom provider 1. Leave empty for servers without a key."
+
+[[contributes.secrets]]
+name = "key-custom-2"
+label = "Custom provider 2 key"
+description = "Key for custom provider 2."
+
+[[contributes.secrets]]
+name = "key-custom-3"
+label = "Custom provider 3 key"
+description = "Key for custom provider 3."

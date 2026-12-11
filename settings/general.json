@@ -1,0 +1,144 @@
+{
+  "properties": {
+    "autoCreateFiles": {
+      "type": "boolean",
+      "title": "Save files the AI creates straight into the project",
+      "group": "Files",
+      "description": "When you ask for a file (\"create a README.md\"), the new files in the answer are written into the open project by themselves, with no click. It never replaces a file that already exists, and only acts when your question asked for a file.",
+      "default": false
+    },
+    "systemPrompt": {
+      "type": "string",
+      "title": "System prompt",
+      "group": "Chat",
+      "description": "Instruction sent first in every conversation, for any provider. Leave empty for none.",
+      "default": "Answer in the language the user writes in. Keep answers practical and short unless asked for detail."
+    },
+    "maxContext": {
+      "type": "integer",
+      "title": "Messages sent as context",
+      "group": "Chat",
+      "default": 20,
+      "minimum": 2,
+      "maximum": 100
+    },
+    "historyLimit": {
+      "type": "integer",
+      "title": "Conversations kept",
+      "group": "History",
+      "default": 50,
+      "minimum": 5,
+      "maximum": 500
+    },
+    "googleClientId": {
+      "type": "string",
+      "title": "OAuth Client ID",
+      "group": "Google login",
+      "description": "Create an OAuth client of type Desktop app in Google Cloud Console and enable the Generative Language API in that project. Then use the Gemini (conta Google) provider and press Sign in.",
+      "default": ""
+    },
+    "googleClientSecret": {
+      "type": "string",
+      "title": "OAuth Client secret",
+      "group": "Google login",
+      "description": "The client secret of that desktop client (Google does not treat it as confidential).",
+      "default": ""
+    },
+    "googleProject": {
+      "type": "string",
+      "title": "Quota project (optional)",
+      "group": "Google login",
+      "description": "Only if Google answers with a quota-project error: the Cloud project id to bill.",
+      "default": ""
+    },
+    "custom1Name": {
+      "type": "string",
+      "title": "Name",
+      "group": "Custom provider 1",
+      "default": ""
+    },
+    "custom1Protocol": {
+      "type": "string",
+      "title": "Protocol",
+      "group": "Custom provider 1",
+      "description": "openai = any OpenAI-compatible /chat/completions API (LM Studio, vLLM, LiteLLM, Together, Azure...).",
+      "enum": [
+        "openai",
+        "anthropic",
+        "gemini"
+      ],
+      "default": "openai"
+    },
+    "custom1Url": {
+      "type": "string",
+      "title": "Base URL",
+      "group": "Custom provider 1",
+      "description": "For example https://api.together.xyz/v1 . Setting it asks you to approve the host.",
+      "default": ""
+    },
+    "custom1Models": {
+      "type": "string",
+      "title": "Models (comma separated, optional)",
+      "group": "Custom provider 1",
+      "default": ""
+    },
+    "custom2Name": {
+      "type": "string",
+      "title": "Name",
+      "group": "Custom provider 2",
+      "default": ""
+    },
+    "custom2Protocol": {
+      "type": "string",
+      "title": "Protocol",
+      "group": "Custom provider 2",
+      "enum": [
+        "openai",
+        "anthropic",
+        "gemini"
+      ],
+      "default": "openai"
+    },
+    "custom2Url": {
+      "type": "string",
+      "title": "Base URL",
+      "group": "Custom provider 2",
+      "default": ""
+    },
+    "custom2Models": {
+      "type": "string",
+      "title": "Models (comma separated, optional)",
+      "group": "Custom provider 2",
+      "default": ""
+    },
+    "custom3Name": {
+      "type": "string",
+      "title": "Name",
+      "group": "Custom provider 3",
+      "default": ""
+    },
+    "custom3Protocol": {
+      "type": "string",
+      "title": "Protocol",
+      "group": "Custom provider 3",
+      "enum": [
+        "openai",
+        "anthropic",
+        "gemini"
+      ],
+      "default": "openai"
+    },
+    "custom3Url": {
+      "type": "string",
+      "title": "Base URL",
+      "group": "Custom provider 3",
+      "default": ""
+    },
+    "custom3Models": {
+      "type": "string",
+      "title": "Models (comma separated, optional)",
+      "group": "Custom provider 3",
+      "default": ""
+    }
+  }
+}

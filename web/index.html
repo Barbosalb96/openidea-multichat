@@ -1,0 +1,1187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Multi Chat</title>
+<style>
+  :root {
+    --bg: var(--openidea-bg, #1e1f22);
+    --panel: var(--openidea-bg-elevated, #26282c);
+    --hover: var(--openidea-bg-hover, rgba(127,127,127,.14));
+    --text: var(--openidea-fg, #dfe1e5);
+    --muted: var(--openidea-fg-muted, #9da0a8);
+    --border: var(--openidea-border, #3a3d42);
+    --accent: var(--openidea-accent, #4c8dff);
+    --on-accent: var(--openidea-fg-on-accent, #fff);
+    --danger: var(--openidea-danger, #e06c75);
+    --ok: var(--openidea-success, #62b56b);
+    --code: var(--openidea-bg-elevated, #17181b);
+    --mono: var(--openidea-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    --radius: 9px;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: var(--openidea-font-size, 13px)/1.55 var(--openidea-font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    overflow: hidden;
+  }
+  button, select, input, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  svg { width: 16px; height: 16px; display: block; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  #app { height: 100%; display: flex; flex-direction: column; position: relative; }
+
+  header {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 6px;
+    min-height: var(--openidea-corner-inset-height, 38px);
+    padding: 4px calc(var(--openidea-corner-inset-width, 64px) + 4px) 4px 8px;
+    border-bottom: 1px solid var(--border); background: var(--panel);
+  }
+  header select, header input {
+    height: 26px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 0 6px; min-width: 0;
+  }
+  #provider { max-width: 150px; }
+  #modelbox { position: relative; flex: 1 1 120px; min-width: 90px; }
+  #modelbtn { width: 100%; height: 26px; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; text-align: left; }
+  #modelbtn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #modelbtn:disabled { opacity: .5; cursor: default; }
+  #modelpop { display: none; position: absolute; top: 30px; left: 0; min-width: 260px; width: max-content; max-width: 92vw; z-index: 30; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.35); padding: 6px; }
+  #modelpop.show { display: block; }
+  #modelq { width: 100%; margin-bottom: 4px; }
+  #modellist { max-height: 260px; overflow-y: auto; }
+  .mopt { padding: 5px 8px; border-radius: 6px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mopt:hover, .mopt.act { background: var(--hover); }
+  .mopt.cur { color: var(--accent); font-weight: 600; }
+  .mopt.custom { font-style: italic; }
+  .mempty { padding: 6px 8px; color: var(--muted); }
+  .ibtn {
+    height: 26px; min-width: 26px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    background: transparent; border: 1px solid transparent; border-radius: 6px; color: var(--muted);
+  }
+  .ibtn:hover { background: var(--hover); color: var(--text); }
+  .ibtn:disabled { opacity: .4; cursor: default; }
+  .ibtn.armed { background: var(--danger); color: var(--on-accent); }
+  .ibtn.spin svg { animation: spin 0.9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  select:focus-visible, input:focus-visible, textarea:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+  #notice {
+    display: none; margin: 8px 10px 0; padding: 8px 10px; border: 1px solid var(--border); border-left: 3px solid var(--accent);
+    border-radius: var(--radius); background: var(--panel);
+  }
+  #notice.show { display: block; }
+  #notice.err { border-left-color: var(--danger); }
+  #notice .row { display: flex; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+  .btn { height: 26px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); }
+  .btn:hover { background: var(--hover); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+
+  #messages { flex: 1 1 auto; overflow-y: auto; padding: 10px 12px 6px; }
+  .empty { margin: 36px auto 0; max-width: 300px; text-align: center; color: var(--muted); }
+  .empty b { display: block; color: var(--text); font-size: 15px; margin-bottom: 4px; }
+  .msg { margin: 0 0 14px; }
+  .who { font-size: 11px; color: var(--muted); margin-bottom: 3px; display: flex; gap: 6px; align-items: center; }
+  .who .tag { padding: 0 6px; border-radius: 99px; background: var(--hover); }
+  .bubble { padding: 8px 11px; border-radius: var(--radius); overflow-wrap: anywhere; }
+  .msg.user .bubble { background: var(--accent); color: var(--on-accent); white-space: pre-wrap; }
+  .msg.assistant .bubble { background: var(--panel); border: 1px solid var(--border); }
+  .att { font-size: 11px; opacity: .85; margin-bottom: 4px; }
+  .think { color: var(--muted); font-size: 12px; border-left: 2px solid var(--border); padding-left: 8px; margin-bottom: 6px; white-space: pre-wrap; max-height: 90px; overflow: auto; }
+  .bubble p { margin: 0 0 8px; } .bubble p:last-child { margin-bottom: 0; }
+  .bubble h1, .bubble h2, .bubble h3, .bubble h4 { margin: 10px 0 6px; font-size: 1.05em; }
+  .bubble ul, .bubble ol { margin: 0 0 8px; padding-left: 20px; }
+  .bubble blockquote { margin: 0 0 8px; padding-left: 10px; border-left: 3px solid var(--border); color: var(--muted); }
+  .bubble code { font-family: var(--mono); font-size: .92em; background: var(--hover); padding: 1px 4px; border-radius: 4px; }
+  .pre { margin: 0 0 8px; background: var(--code); border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
+  .phead { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 8px; cursor: pointer; user-select: none; }
+  .phead:hover { background: var(--hover); }
+  .phead .tog { width: 10px; color: var(--muted); font-size: 10px; }
+  .phead .pname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .phead .pmeta { color: var(--muted); font-size: 11px; white-space: nowrap; flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  .pre pre { margin: 0; padding: 6px 8px 8px; overflow-x: auto; border-top: 1px solid var(--border); }
+  .pre[data-open="0"] pre { display: none; }
+  .pre pre code { background: none; padding: 0; font-size: 12px; }
+  .pre .acts { display: flex; gap: 4px; flex: 0 0 auto; }
+  .pre .acts button { font-size: 11px; padding: 1px 7px; border-radius: 5px; border: 1px solid var(--border); background: var(--panel); color: var(--muted); }
+  .pre .acts button:hover { color: var(--text); }
+  .pre .acts button.apply { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  .blocksbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 8px; }
+  .blocksbar .btn { height: 24px; font-size: 12px; }
+  .blocksbar .muted { color: var(--muted); font-size: 11px; }
+  .meta { font-size: 11px; color: var(--muted); margin-top: 3px; }
+  .cursor::after { content: "▍"; animation: blink 1s steps(2) infinite; margin-left: 1px; color: var(--accent); }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  footer { flex: 0 0 auto; padding: 6px 10px 10px; border-top: 1px solid var(--border); background: var(--panel); }
+  #chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 1px 4px 1px 8px; border-radius: 99px; background: var(--hover); font-size: 12px; }
+  .chip button { border: 0; background: transparent; color: var(--muted); padding: 0 4px; }
+  .box { display: flex; align-items: flex-end; gap: 6px; }
+  textarea { flex: 1 1 auto; resize: none; max-height: 180px; min-height: 34px; padding: 7px 9px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); }
+  #send { height: 34px; min-width: 34px; border-radius: var(--radius); border: 0; background: var(--accent); color: var(--on-accent); }
+  #send.stop { background: var(--danger); }
+  #send:disabled { opacity: .45; cursor: default; }
+  .hint { margin-top: 4px; font-size: 11px; color: var(--muted); }
+
+  #history {
+    position: absolute; top: var(--openidea-corner-inset-height, 38px); left: 0; right: 0; bottom: 0; z-index: 5; display: none;
+    background: var(--bg); flex-direction: column;
+  }
+  #history.show { display: flex; }
+  #history .bar { display: flex; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+  #history input { flex: 1; height: 26px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel); }
+  #hlist { overflow-y: auto; flex: 1; padding: 4px 6px; }
+  .hitem { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 7px; cursor: pointer; }
+  .hitem:hover, .hitem.cur { background: var(--hover); }
+  .hitem .t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hitem .d { color: var(--muted); font-size: 11px; }
+  #bar { height: 2px; flex: 0 0 auto; background: transparent; overflow: hidden; position: relative; }
+  #bar.on::after { content: ""; position: absolute; top: 0; bottom: 0; width: 35%; background: var(--accent); border-radius: 2px; animation: slide 1.1s ease-in-out infinite; }
+  @keyframes slide { 0% { left: -35%; } 100% { left: 100%; } }
+  .dots { display: inline-flex; gap: 3px; vertical-align: middle; margin-right: 6px; }
+  .dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: .35; animation: dot 1.2s infinite; }
+  .dots i:nth-child(2) { animation-delay: .2s; } .dots i:nth-child(3) { animation-delay: .4s; }
+  @keyframes dot { 0%, 80%, 100% { opacity: .25; transform: scale(.8); } 40% { opacity: 1; transform: scale(1.1); } }
+  .waiting { color: var(--muted); }
+  .hint.live { color: var(--accent); }
+  .note .card { border: 1px solid var(--accent); border-radius: var(--radius); background: var(--panel); padding: 10px 12px; }
+  .note .card b { display: block; margin-bottom: 4px; }
+  .note ol { margin: 4px 0 8px; padding-left: 20px; }
+  .note .prev { margin: 0 0 8px; padding: 6px 8px; max-height: 90px; overflow: auto; background: var(--code); border: 1px solid var(--border); border-radius: 6px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .note .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  #drop { display: none; position: absolute; inset: 0; z-index: 20; align-items: center; justify-content: center; background: color-mix(in srgb, var(--bg) 82%, transparent); border: 2px dashed var(--accent); border-radius: 10px; margin: 6px; font-size: 14px; pointer-events: none; }
+  #drop.show { display: flex; }
+  .chip .sz { color: var(--muted); font-size: 11px; }
+  .chip.disk { background: color-mix(in srgb, var(--accent) 14%, var(--hover)); }
+  #toast { position: absolute; left: 50%; bottom: 74px; transform: translateX(-50%); padding: 5px 12px; border-radius: 99px; background: var(--panel); border: 1px solid var(--border); display: none; z-index: 9; max-width: 90%; }
+  #toast.show { display: block; } #toast.error { border-color: var(--danger); }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <select id="provider" title="Provider"></select>
+    <div id="modelbox">
+      <button id="modelbtn" type="button" title="Model"><span id="modeltxt"></span><svg viewBox="0 0 16 16" style="width:12px;height:12px"><path d="M4 6l4 4 4-4"/></svg></button>
+      <div id="modelpop">
+        <input id="modelq" spellcheck="false" autocomplete="off" placeholder="Search or type a model id">
+        <div id="modellist"></div>
+      </div>
+    </div>
+    <button class="ibtn" id="refresh" title="Refresh models"><svg viewBox="0 0 16 16"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg></button>
+    <button class="ibtn" id="signout" title="Sign out of Google" style="display:none"><svg viewBox="0 0 16 16"><path d="M6.5 3H4a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h2.5M10 5.5 12.5 8 10 10.5M12.5 8H6.5"/></svg></button>
+    <button class="ibtn" id="delbtn" title="Delete this conversation" style="display:none"><svg viewBox="0 0 16 16"><path d="M3.5 4.5h9M6.5 4.5V3h3v1.5M5 4.5l.5 8h5l.5-8M7 7v3.5M9 7v3.5"/></svg></button>
+    <button class="ibtn" id="hbtn" title="History"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2 1.3"/></svg></button>
+    <button class="ibtn" id="newbtn" title="New chat"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg></button>
+    <button class="ibtn" id="setbtn" title="Settings and keys"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1"/></svg></button>
+  </header>
+
+  <div id="bar"></div>
+  <div id="notice"></div>
+  <div id="messages"></div>
+
+  <footer>
+    <div id="chips"></div>
+    <div class="box">
+      <button class="ibtn" id="attach" title="Attach open file or selection"><svg viewBox="0 0 16 16"><path d="M13 7.5 8.2 12.3a3 3 0 0 1-4.2-4.2L9 3.2a2 2 0 0 1 2.8 2.8L7 10.8a1 1 0 0 1-1.4-1.4L10 5"/></svg></button>
+      <button class="ibtn" id="filesbtn" title="Read files from this computer (click: IDE dialog · Shift+click: pick several · or drop files and folders here)"><svg viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v5.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z"/></svg></button>
+      <input type="file" id="fileinput" multiple style="display:none">
+      <button class="ibtn" id="pastebtn" title="Paste the website's answer" style="display:none"><svg viewBox="0 0 16 16"><rect x="3.5" y="3" width="9" height="11" rx="1.5"/><path d="M6 3V2h4v1M6 7.5h4M6 10h4"/></svg></button>
+      <textarea id="input" rows="1" spellcheck="false"></textarea>
+      <button id="send" title="Send"><svg viewBox="0 0 16 16" style="margin:auto"><path d="M2.5 8 13.5 2.5 9 13.5 7.5 9z"/></svg></button>
+    </div>
+    <div class="hint" id="hint"></div>
+  </footer>
+
+  <div id="history">
+    <div class="bar">
+      <input id="hsearch" placeholder="Search chats">
+      <button class="btn" id="hexport">Export</button>
+      <button class="btn" id="hclear">Clear all</button>
+      <button class="btn" id="hclose">Close</button>
+    </div>
+    <div id="hlist"></div>
+  </div>
+  <div id="drop"><div>📂 <span id="droptext"></span></div></div>
+  <div id="toast"></div>
+</div>
+
+<script>
+(() => {
+  const bridge = window.openidea || { postMessage() {}, onMessage() {} };
+  const post = (o) => bridge.postMessage(JSON.stringify(o));
+  const $ = (s) => document.querySelector(s);
+
+  const STR = {
+    en: {
+      emptyT: "Ask anything", emptyD: "Pick a provider and model above. Attach the open file to ask about your code.",
+      send: "Send", stop: "Stop", you: "You", ph: "Message… (Enter sends, Shift+Enter new line)",
+      hint: "Keys stay in the OS keychain; the plugin never reads them.",
+      needKey: (n) => `No API key for ${n}.`, getKey: "Get a key", addKey: "Open Settings › Plugins",
+      refreshed: "Model list updated", copy: "Copy", copied: "Copied", attachNone: "Nothing attached",
+      search: "Search chats", exportBtn: "Export chat", clear: "Clear all", close: "Close", confirmClear: "Click again to confirm",
+      rename: "Rename", del: "Delete", tokens: "tokens", stopped: "stopped", thinking: "Thinking…", attached: "Attached",
+      needLogin: "Sign in with your Google account to use Gemini without an API key.", signIn: "Sign in with Google",
+      loginWait: "Finish the login in your browser…", setupLogin: "Set up Client ID", signOut: "Sign out of Google",
+      pickModel: "Pick a model", noModels: "No models yet. Press ⟳ to load them, or type an id.", useId: (q) => `Use “${q}”`,
+      dismiss: "Dismiss", blockN: (n) => `Block ${n}`, autoCreated: (l) => `Saved in the project: ${l}`, autoSkipped: (l) => `Already exist, left as they are: ${l}`, createFile: "Create file", createTip: (f) => `Creates ${f} in your open project (never replaces without asking)`, created: (p) => `Created ${p}`, replaceFile: "Create anyway", bpQueued: "Waiting in line for the extension…", bpPicked: "The extension got the question…", bpOpening: "Opening Gemini…", bpTyping: "Typing the question in Gemini…", bpSending: "Sending to Gemini…", bpWaiting: "Waiting for Gemini to start answering…", overTotal: (a, b) => `⚠ ${a} in total: only the first ${b} are sent`, overTotalTip: "The files are sent in the order shown; what goes past the limit is cut. Remove some, or send fewer at a time.", dropHere: "Drop files or folders to read them", reading: (i, n) => `Reading files… ${i}/${n}`, readN: (n) => `${n} file${n === 1 ? "" : "s"} read`,
+      skippedBinary: (n) => `${n} binary`, skippedBig: (n) => `${n} too large (over 400 KB)`, skippedIgnored: (n) => `${n} in ignored folders`, skippedLimit: (n) => `${n} over the limit of 40 files`, skippedErr: (n) => `${n} could not be read`,
+      skippedPrefix: "Skipped: ", openFiles: "Read files from this computer", noFilePicker: "The file picker is not available here: drop the files on the panel instead.",
+      patch: "patch", applyPart: "Apply to the part", applyPartTip: "Changes only the part of the file this code refers to, leaving the rest as it is", code: "code", nLines: (n) => `${n} line${n === 1 ? "" : "s"}`, nBlocks: (n) => `${n} code blocks`,
+      expandAll: "Expand all", collapseAll: "Collapse all", applyAll: (n) => `Apply all (${n})`, applyingAll: (n) => `Applying ${n} blocks…`,
+      appliedAll: (d, n) => `Applied ${d} of ${n}. Undo each file with ⌘Z.`, applyOneByOne: "Blocks held back can be applied one by one with their own Apply button.",
+      delChat: "Delete this conversation", delConfirm: "Click again to delete this conversation", deleted: "Conversation deleted", applyAnyway: "Apply anyway", remove: "Remove", clearAttachments: "clear all",
+      attachedN: (n) => `${n} files attached`, whichFile: "Which file? Put its name on the line before the code block.", openIn: (n) => `Open ${n}`, pasteReply: "Paste the website's answer (from the clipboard)",
+      hintWeb: "No API: your question is copied and the site opens. Paste it there, then copy the answer and press the paste button.",
+      webSent: (n) => `Question copied and ${n} opened. Paste it there with ⌘V. When it answers, copy the answer and press the paste button next to the clip.`,
+      webNoCopy: "Could not copy automatically: select the text in the box and copy it yourself.", clipDenied: "Allow clipboard access for Multi Chat in Settings › Plugins, or paste the answer into the box.",
+      clipEmpty: "The clipboard is empty.",
+      cardTitle: (n) => `Question copied · ${n} opened in your browser`,
+      cardTitleReuse: (n) => `Question copied · go back to your open ${n} tab`,
+      step1Reuse: (n) => `Switch to the ${n} tab you already have open (same conversation) and click its message box.`,
+      step1: (n) => `In the browser, click the ${n} message box.`, step2: "Paste with ⌘V and press Enter.",
+      step3: "When it answers, copy the answer (⌘C), come back to the IDE and press ⌘⌥V or the button below.",
+      bringReply: "Bring the copied answer (⌘⌥V)", recopy: "Copy again", reopen: "Open the site again", recopied: "Copied again", diff: "Diff", apply: "Apply to file", applied: (n) => `Applied to ${n}. Undo with ⌘Z.`, allowEdit: "allow edits",
+      phConnecting: (n) => `Connecting to ${n}…`, phWaiting: "Waiting for the first words…", phThinking: "Thinking…", phWriting: "Writing…",
+      phRetry: (p, c, left, a, of) => `${p} is busy (${c}). Trying again in ${left}s (${a}/${of})…`, phRetrying: (p) => `Trying ${p} again…`,
+      phLogin: "Waiting for the login in your browser…", phRefresh: "Updating the model list…",
+      permHint: "If a request is denied, allow the provider's host for Multi Chat in Settings › Plugins.",
+    },
+    pt: {
+      emptyT: "Pergunte qualquer coisa", emptyD: "Escolha o provedor e o modelo acima. Anexe o arquivo aberto para perguntar sobre seu código.",
+      send: "Enviar", stop: "Parar", you: "Você", ph: "Mensagem… (Enter envia, Shift+Enter quebra linha)",
+      hint: "As chaves ficam no chaveiro do sistema; o plugin nunca as lê.",
+      needKey: (n) => `Falta a chave de API de ${n}.`, getKey: "Obter chave", addKey: "Abrir Ajustes › Plugins",
+      refreshed: "Lista de modelos atualizada", copy: "Copiar", copied: "Copiado", attachNone: "Nada anexado",
+      search: "Buscar conversas", exportBtn: "Exportar conversa", clear: "Limpar tudo", close: "Fechar", confirmClear: "Clique de novo para confirmar",
+      rename: "Renomear", del: "Excluir", tokens: "tokens", stopped: "interrompido", thinking: "Pensando…", attached: "Anexo",
+      needLogin: "Entre com sua conta Google para usar o Gemini sem chave de API.", signIn: "Entrar com Google",
+      loginWait: "Conclua o login no navegador…", setupLogin: "Configurar Client ID", signOut: "Sair do Google",
+      pickModel: "Escolher modelo", noModels: "Sem modelos ainda. Toque em ⟳ para carregar ou digite um id.", useId: (q) => `Usar “${q}”`,
+      dismiss: "Fechar", blockN: (n) => `Bloco ${n}`, autoCreated: (l) => `Salvo no projeto: ${l}`, autoSkipped: (l) => `Já existem, ficaram como estavam: ${l}`, createFile: "Criar arquivo", createTip: (f) => `Cria ${f} no seu projeto aberto (nunca substitui sem perguntar)`, created: (p) => `Criado: ${p}`, replaceFile: "Criar mesmo assim", bpQueued: "Na fila, esperando a extensão…", bpPicked: "A extensão recebeu a pergunta…", bpOpening: "Abrindo o Gemini…", bpTyping: "Digitando a pergunta no Gemini…", bpSending: "Enviando ao Gemini…", bpWaiting: "Aguardando o Gemini começar a responder…", overTotal: (a, b) => `⚠ ${a} no total: só os primeiros ${b} são enviados`, overTotalTip: "Os arquivos vão na ordem mostrada; o que passa do limite é cortado. Remova alguns ou envie menos por vez.", dropHere: "Solte arquivos ou pastas para ler", reading: (i, n) => `Lendo arquivos… ${i}/${n}`, readN: (n) => `${n} arquivo${n === 1 ? "" : "s"} lido${n === 1 ? "" : "s"}`,
+      skippedBinary: (n) => `${n} binário${n === 1 ? "" : "s"}`, skippedBig: (n) => `${n} grande${n === 1 ? "" : "s"} demais (acima de 400 KB)`, skippedIgnored: (n) => `${n} em pastas ignoradas`, skippedLimit: (n) => `${n} acima do limite de 40 arquivos`, skippedErr: (n) => `${n} não pôde ser lido`,
+      skippedPrefix: "Ignorados: ", openFiles: "Ler arquivos deste computador", noFilePicker: "O seletor de arquivos não está disponível aqui: solte os arquivos sobre o painel.",
+      patch: "patch", applyPart: "Aplicar no trecho", applyPartTip: "Troca só a parte do arquivo a que este código se refere, sem mexer no resto", code: "código", nLines: (n) => `${n} linha${n === 1 ? "" : "s"}`, nBlocks: (n) => `${n} blocos de código`,
+      expandAll: "Expandir tudo", collapseAll: "Recolher tudo", applyAll: (n) => `Aplicar todos (${n})`, applyingAll: (n) => `Aplicando ${n} blocos…`,
+      appliedAll: (d, n) => `${d} de ${n} aplicados. Desfaça cada arquivo com ⌘Z.`, applyOneByOne: "Os blocos retidos podem ser aplicados um a um, no botão Aplicar de cada um.",
+      delChat: "Apagar esta conversa", delConfirm: "Clique de novo para apagar esta conversa", deleted: "Conversa apagada", applyAnyway: "Aplicar mesmo assim", remove: "Remover", clearAttachments: "limpar tudo",
+      attachedN: (n) => `${n} arquivos anexados`, whichFile: "Para qual arquivo? Escreva o nome na linha antes do bloco de código.", openIn: (n) => `Abrir ${n}`, pasteReply: "Colar a resposta do site (da área de transferência)",
+      hintWeb: "Sem API: sua pergunta é copiada e o site abre. Cole lá, depois copie a resposta e use o botão de colar.",
+      webSent: (n) => `Pergunta copiada e ${n} aberto. Cole lá com ⌘V. Quando responder, copie a resposta e use o botão de colar ao lado do clipe.`,
+      webNoCopy: "Não consegui copiar automaticamente: selecione o texto da caixa e copie.", clipDenied: "Libere a área de transferência para o Multi Chat em Ajustes › Plugins, ou cole a resposta na caixa.",
+      clipEmpty: "A área de transferência está vazia.",
+      cardTitle: (n) => `Pergunta copiada · ${n} aberto no navegador`,
+      cardTitleReuse: (n) => `Pergunta copiada · volte para a aba do ${n} que já está aberta`,
+      step1Reuse: (n) => `Vá para a aba do ${n} que você já tem aberta (mesma conversa) e clique na caixa de mensagem.`,
+      step1: (n) => `No navegador, clique na caixa de mensagem do ${n}.`, step2: "Cole com ⌘V e aperte Enter.",
+      step3: "Quando ele responder, copie a resposta (⌘C), volte para o IDE e aperte ⌘⌥V ou o botão abaixo.",
+      bringReply: "Trazer a resposta copiada (⌘⌥V)", recopy: "Copiar de novo", reopen: "Abrir o site de novo", recopied: "Copiado de novo", diff: "Diff", apply: "Aplicar no arquivo", applied: (n) => `Aplicado em ${n}. Desfaça com ⌘Z.`, allowEdit: "permitir edição",
+      phConnecting: (n) => `Conectando ao ${n}…`, phWaiting: "Aguardando as primeiras palavras…", phThinking: "Pensando…", phWriting: "Escrevendo…",
+      phRetry: (p, c, left, a, of) => `${p} está ocupado (${c}). Nova tentativa em ${left}s (${a}/${of})…`, phRetrying: (p) => `Tentando ${p} de novo…`,
+      phLogin: "Aguardando o login no navegador…", phRefresh: "Atualizando a lista de modelos…",
+      permHint: "Se a requisição for negada, libere o host do provedor para o Multi Chat em Ajustes › Plugins.",
+    },
+  };
+  let L = "en";
+  const t = (k, ...a) => { const v = STR[L][k]; return typeof v === "function" ? v(...a) : v; };
+
+  const S = { targets: [], providers: [], provider: "", model: "", chat: { id: "", messages: [] }, conversations: [], busy: false };
+  let attachments = []; // [{ name, text, kind, path }], in the order they were attached
+  let attachEdit = true;
+  let streaming = null;  // { text, thinking, el }
+  let pollTimer = null;
+  let lastUsage = null;
+  let loginBusy = false;
+  let lastApplyCode = "";
+  let lastCreate = null;
+  let lastApplyFile = "";
+  let lastNotice = null;
+  let localMsgs = [];
+  const webOpened = {}; // chat id + provider -> the site was already opened for this conversation
+  let awaitingReply = null; // set after a question was sent to a website: the next different clipboard text is its answer
+  let lastChatId = "";
+  const isWeb = () => { const p = providerById(S.provider); return !!(p && p.web); };
+  let refreshing = false;
+  const autoListed = {};
+  let activityTimer = null;
+  let restoreText = "";
+
+  // ---------- markdown (escape first, then a small safe subset) ----------
+  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  function inline(s) {
+    return esc(s)
+      .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, "$1<em>$2</em>");
+  }
+  const blockOpen = {}; // user's choice per block: key -> true/false
+  function hashOf(s) { let x = 5381; for (let i = 0; i < s.length; i++) x = ((x << 5) + x + s.charCodeAt(i)) | 0; return (x >>> 0).toString(36); }
+  function renderMarkdown(src, scope) {
+    scope = scope || "x";
+    const totalBlocks = (src.match(/^\s*```/gm) || []).length / 2;
+    let blockNo = 0;
+    const out = [];
+    const lines = src.replace(/\r\n/g, "\n").split("\n");
+    let i = 0, para = [], list = null, hint = "", newHint = "";
+    // The attached file a line talks about (the longest name wins), so a code block can be applied to the right one.
+    const hintOf = (text) => {
+      let best = "";
+      for (const f of S.targets) if (f.name.length > best.length && text.includes(f.name)) best = f.name;
+      return best;
+    };
+    // A file name mentioned right before a block (heading, bold, backticks, "Arquivo: x"), for creating a new file.
+    const EXT = "md|txt|php|js|mjs|ts|tsx|jsx|json|yml|yaml|toml|html|htm|css|scss|sql|sh|py|rb|go|rs|java|kt|c|h|cpp|cs|vue|xml|ini|conf|env|gitignore|dockerfile|svg|csv";
+    const fileRe = new RegExp("(?:^|[\\s`*#(\\[>:])((?:[\\w.-]+/)*[\\w.-]*\\.(?:" + EXT + "))(?=$|[\\s`*:)\\],.;])", "gi");
+    // A terminal command is never the contents of a file (unless the file is a shell script).
+    const SHELL = /^(sh|bash|zsh|shell|console|terminal|cmd|powershell|ps1|fish)$/i;
+    const CMD = /^(\$ |python3? |php |node |npm |npx |yarn |pnpm |composer |pip3? |cargo |go run|cd |ls|git |curl |\.\/|sudo )/;
+    const looksLikeCommand = (lang, lines) => {
+      if (SHELL.test((lang || "").trim())) return true;
+      const real = lines.filter((l) => l.trim());
+      return real.length > 0 && real.length <= 2 && real.join("\n").length <= 200 && real.every((l) => CMD.test(l.trimStart()));
+    };
+    const fitsFile = (lang, name, lines) => /\.(sh|bash|zsh)$/i.test(name) || !looksLikeCommand(lang, lines);
+    // First name of the line (a heading names its file; in prose the first one is the subject).
+    const newFileOf = (text) => {
+      if (/https?:\/\//i.test(text)) return "";
+      for (const m of text.matchAll(fileRe)) return m[1];
+      return "";
+    };
+    const isHeading = (line) => /^\s*(#{1,6}\s|\d+[.)]\s|\*\*)/.test(line);
+    let newStrong = false; // set by a heading: prose lines cannot replace it
+    const flushPara = () => { if (para.length) { out.push("<p>" + inline(para.join("\n")).replace(/\n/g, "<br>") + "</p>"); para = []; } };
+    const flushList = () => { if (list) { out.push(`<${list.tag}>` + list.items.map((x) => "<li>" + inline(x) + "</li>").join("") + `</${list.tag}>`); list = null; } };
+    while (i < lines.length) {
+      const line = lines[i];
+      const fence = line.match(/^\s*```+\s*([^\s`]*)\s*$/);
+      if (!fence) { const hh = hintOf(line); if (hh) hint = hh; else { const nf = newFileOf(line); if (nf) { const hd = isHeading(line); if (hd || !newStrong) { newHint = nf; newStrong = hd; } } } }
+      if (fence) {
+        flushPara(); flushList();
+        const forFile = hint; hint = "";
+        const key = scope + ":" + (blockNo++);
+        const code = []; i++;
+        while (i < lines.length && !/^\s*```+\s*$/.test(lines[i])) code.push(lines[i++]);
+        i++;
+        // The name mentioned before goes to the first block that can be that file; a command block is skipped.
+        let makeFile = "";
+        if (!forFile && newHint && !code.some((l) => /^\s*<{5,9}\s*SEARCH\s*$/i.test(l))) {
+          if (fitsFile(fence[1], newHint, code)) { makeFile = newHint; newHint = ""; newStrong = false; }
+        } else { newHint = ""; newStrong = false; }
+        const lineCount = code.length;
+        const open = key in blockOpen ? blockOpen[key] : (scope === "stream" || (totalBlocks <= 1 && lineCount <= 15));
+        const isPatch = code.some((l) => /^\s*<{5,9}\s*SEARCH\s*$/i.test(l));
+        const label = forFile || makeFile || (isPatch ? t("patch") : fence[1] ? fence[1].toUpperCase() : t("code"));
+        const meta = (forFile && fence[1] ? fence[1] + " · " : "") + t("nLines", lineCount);
+        out.push(`<div class="pre" data-key="${esc(key)}" data-open="${open ? 1 : 0}" data-file="${esc(forFile)}" data-new="${esc(makeFile)}" data-patch="${isPatch ? 1 : 0}"><div class="phead"><span class="tog">${open ? "▾" : "▸"}</span><span class="pname">${esc(label)}</span><span class="pmeta">${esc(meta)}</span><span class="acts">${makeFile && !isPatch ? `<button class="apply" data-create data-file="${esc(makeFile)}" title="${esc(t("createTip", makeFile))}">${t("createFile")}</button>` : S.targets.length ? (isPatch
+          ? `<button class="apply" data-apply-part data-file="${esc(forFile)}" title="${esc(t("applyPartTip"))}">${t("applyPart")}</button>`
+          : `<button data-diff data-file="${esc(forFile)}">${t("diff")}</button><button data-apply-part data-file="${esc(forFile)}" title="${esc(t("applyPartTip"))}">${t("applyPart")}</button><button class="apply" data-apply data-file="${esc(forFile)}" title="${esc(forFile || (S.targets.length === 1 ? S.targets[0].name : ""))}">${t("apply")}</button>`) : ""}<button data-copy>${t("copy")}</button></span></div><pre><code>${esc(code.join("\n"))}</code></pre></div>`);
+        continue;
+      }
+      let m;
+      if ((m = line.match(/^(#{1,4})\s+(.*)$/))) { flushPara(); flushList(); out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); }
+      else if ((m = line.match(/^\s*[-*+]\s+(.*)$/))) { flushPara(); if (!list || list.tag !== "ul") { flushList(); list = { tag: "ul", items: [] }; } list.items.push(m[1]); }
+      else if ((m = line.match(/^\s*\d+[.)]\s+(.*)$/))) { flushPara(); if (!list || list.tag !== "ol") { flushList(); list = { tag: "ol", items: [] }; } list.items.push(m[1]); }
+      else if ((m = line.match(/^>\s?(.*)$/))) { flushPara(); flushList(); out.push("<blockquote>" + inline(m[1]) + "</blockquote>"); }
+      else if (!line.trim()) { flushPara(); flushList(); }
+      else { flushList(); para.push(line); }
+      i++;
+    }
+    flushPara(); flushList();
+    return out.join("");
+  }
+
+  // ---------- rendering ----------
+  function toast(text, kind) {
+    const el = $("#toast");
+    el.textContent = text; el.className = "show" + (kind ? " " + kind : "");
+    clearTimeout(toast.t); toast.t = setTimeout(() => (el.className = ""), 2600);
+  }
+  function providerById(id) { return S.providers.find((p) => p.id === id); }
+  function providerName(id) { const p = providerById(id); return p ? p.name : id; }
+
+  function renderHeader() {
+    const sel = $("#provider");
+    sel.textContent = "";
+    for (const p of S.providers) {
+      const o = document.createElement("option");
+      o.value = p.id; o.textContent = p.name + (p.hasKey ? "" : " ·  ⚠");
+      sel.appendChild(o);
+    }
+    sel.value = S.provider;
+    const p = providerById(S.provider);
+    const web = !!(p && p.web);
+    const noModel = !!(p && (p.web || p.bridge));
+    $("#modelbox").style.display = noModel ? "none" : "";
+    $("#refresh").style.display = noModel ? "none" : "";
+    $("#pastebtn").style.display = web ? "" : "none";
+    $("#pastebtn").title = t("pasteReply");
+    $("#send").title = S.busy ? t("stop") : (web ? t("openIn", p.name.replace(/ —.*$/, "")) : t("send"));
+    const hasChat = !!((S.chat && S.chat.messages) || []).length;
+    $("#delbtn").style.display = hasChat && !S.busy ? "" : "none";
+    $("#delbtn").title = t("delChat");
+    $("#modeltxt").textContent = S.model || t("pickModel");
+    $("#modelbtn").disabled = S.busy;
+    if ($("#modelpop").classList.contains("show")) renderModelList();
+    $("#refresh").disabled = S.busy;
+    sel.disabled = S.busy;
+    $("#signout").style.display = p && p.oauth && p.hasKey ? "" : "none";
+    $("#signout").title = t("signOut");
+    renderNotice();
+  }
+
+  function renderNotice(message, isError) {
+    const n = $("#notice");
+    const p = providerById(S.provider);
+    n.textContent = ""; n.className = "";
+    if (message) {
+      lastNotice = { message, isError };
+    }
+    if (lastNotice) {
+      n.className = "show" + (lastNotice.isError ? " err" : "");
+      const d = document.createElement("div"); d.textContent = lastNotice.message; d.style.userSelect = "text"; d.style.whiteSpace = "pre-wrap"; n.appendChild(d);
+      const row = document.createElement("div"); row.className = "row";
+      const x = document.createElement("button"); x.className = "btn"; x.textContent = t("dismiss"); x.onclick = () => { lastNotice = null; renderNotice(); }; row.appendChild(x);
+      const c = document.createElement("button"); c.className = "btn"; c.textContent = t("copy"); c.onclick = () => post({ op: "copy", text: lastNotice.message }); row.appendChild(c);
+      n.appendChild(row);
+      return;
+    }
+    if (p && p.oauth) {
+      n.className = "show";
+      const row = document.createElement("div"); row.className = "row";
+      row.style.marginTop = "0"; row.style.alignItems = "center";
+      if (!p.hasKey) {
+        const d = document.createElement("div"); d.textContent = loginBusy ? t("loginWait") : t("needLogin"); n.appendChild(d);
+        const b = document.createElement("button"); b.className = "btn primary"; b.textContent = t("signIn"); b.disabled = loginBusy;
+        b.onclick = () => post({ op: "login-google" }); row.appendChild(b);
+        const s2 = document.createElement("button"); s2.className = "btn"; s2.textContent = t("setupLogin"); s2.onclick = () => post({ op: "settings" }); row.appendChild(s2);
+        row.style.marginTop = "6px";
+      } else {
+        n.className = "";
+        return;
+      }
+      n.appendChild(row);
+      return;
+    }
+    if (p && !p.hasKey) {
+      n.className = "show";
+      const d = document.createElement("div"); d.textContent = t("needKey", p.name); n.appendChild(d);
+      const row = document.createElement("div"); row.className = "row";
+      if (p.keyUrl) { const b = document.createElement("button"); b.className = "btn"; b.textContent = t("getKey"); b.onclick = () => post({ op: "open-url", url: p.keyUrl }); row.appendChild(b); }
+      const s = document.createElement("button"); s.className = "btn primary"; s.textContent = t("addKey"); s.onclick = () => post({ op: "settings" }); row.appendChild(s);
+      n.appendChild(row);
+    }
+  }
+
+  function noteCard(msg) {
+    const wrap = document.createElement("div"); wrap.className = "msg note";
+    const card = document.createElement("div"); card.className = "card";
+    const short = msg.name.replace(/ —.*$/, "");
+    const title = document.createElement("b"); title.textContent = "✅ " + (msg.reused ? t("cardTitleReuse", short) : t("cardTitle", short)); card.appendChild(title);
+    const ol = document.createElement("ol");
+    for (const text of [msg.reused ? t("step1Reuse", short) : t("step1", short), t("step2"), t("step3")]) { const li = document.createElement("li"); li.textContent = text; ol.appendChild(li); }
+    card.appendChild(ol);
+    const prev = document.createElement("div"); prev.className = "prev";
+    prev.textContent = msg.prompt.length > 600 ? msg.prompt.slice(0, 600) + "…" : msg.prompt; card.appendChild(prev);
+    const row = document.createElement("div"); row.className = "row";
+    const bring = document.createElement("button"); bring.className = "btn primary"; bring.textContent = t("bringReply");
+    bring.onclick = () => post({ op: "read-reply", auto: false });
+    const again = document.createElement("button"); again.className = "btn"; again.textContent = t("recopy");
+    again.onclick = () => { post({ op: "copy", text: msg.prompt }); toast(t("recopied")); };
+    const reopen = document.createElement("button"); reopen.className = "btn"; reopen.textContent = t("reopen");
+    reopen.onclick = () => post({ op: "web-open", provider: msg.provider });
+    row.append(bring, again, reopen); card.appendChild(row); wrap.appendChild(card);
+    return wrap;
+  }
+
+  // Above the first block of an answer that has several: expand/collapse them all, and apply them all at once.
+  function addBlocksBar(bubble) {
+    const pres = [...bubble.querySelectorAll(".pre")];
+    if (pres.length < 2) return;
+    const items = S.targets.length ? pres.filter((p) => p.getAttribute("data-file") || S.targets.length === 1) : [];
+    const bar = document.createElement("div"); bar.className = "blocksbar";
+    if (items.length >= 2) {
+      const all = document.createElement("button"); all.className = "btn primary"; all.setAttribute("data-applyall", "");
+      all.textContent = t("applyAll", items.length); bar.appendChild(all);
+    }
+    const open = document.createElement("button"); open.className = "btn"; open.setAttribute("data-expand", "1"); open.textContent = t("expandAll");
+    const shut = document.createElement("button"); shut.className = "btn"; shut.setAttribute("data-expand", "0"); shut.textContent = t("collapseAll");
+    const note = document.createElement("span"); note.className = "muted"; note.textContent = t("nBlocks", pres.length);
+    bar.append(open, shut, note);
+    bubble.insertBefore(bar, bubble.firstChild);
+  }
+
+  function bubbleFor(msg) {
+    if (msg.role === "note") return noteCard(msg);
+    const wrap = document.createElement("div");
+    wrap.className = "msg " + msg.role;
+    const who = document.createElement("div"); who.className = "who";
+    if (msg.role === "user") who.textContent = t("you");
+    else {
+      who.textContent = providerName(msg.provider) || "AI";
+      if (msg.model) { const tag = document.createElement("span"); tag.className = "tag"; tag.textContent = msg.model; who.appendChild(tag); }
+    }
+    wrap.appendChild(who);
+    const b = document.createElement("div"); b.className = "bubble";
+    if (msg.role === "user") {
+      if (msg.attached) { const a = document.createElement("div"); a.className = "att"; a.textContent = "📎 " + msg.attached; b.appendChild(a); }
+      b.appendChild(document.createTextNode(msg.text));
+    } else {
+      b.innerHTML = renderMarkdown(msg.text, "m" + hashOf(msg.text));
+      addBlocksBar(b);
+    }
+    wrap.appendChild(b);
+    return wrap;
+  }
+
+  function renderMessages() {
+    const box = $("#messages");
+    box.textContent = "";
+    const msgs = (S.chat && S.chat.messages) || [];
+    if (!msgs.length && !localMsgs.some((m) => m.role !== "note") && !streaming) {
+      const e = document.createElement("div"); e.className = "empty";
+      e.innerHTML = `<b>${esc(t("emptyT"))}</b>${esc(t("emptyD"))}`;
+      box.appendChild(e);
+    }
+    for (const m of msgs) box.appendChild(bubbleFor(m));
+    // Instruction cards are only useful while an answer is awaited, and only the latest one.
+    const lastNote = [...localMsgs].reverse().find((m) => m.role === "note");
+    for (const m of localMsgs) {
+      if (m.role === "note" && !(S.awaiting && m === lastNote)) continue;
+      box.appendChild(bubbleFor(m));
+    }
+    if (streaming) {
+      const wrap = bubbleFor({ role: "assistant", text: "", provider: streaming.provider, model: streaming.model });
+      streaming.el = wrap.querySelector(".bubble");
+      streaming.wrap = wrap;
+      box.appendChild(wrap);
+      paintStream();
+    }
+    scrollDown(true);
+  }
+
+  function paintStream() {
+    if (!streaming || !streaming.el) return;
+    let html = "";
+    if (streaming.thinking && !streaming.text) html += `<div class="think">${esc(streaming.thinking)}</div>`;
+    html += renderMarkdown(streaming.text || "", "stream") || (streaming.thinking ? "" : `<span class="waiting"><span class="dots"><i></i><i></i><i></i></span>${esc(activityLabel() || t("phConnecting", providerName(S.provider)))}</span>`);
+    streaming.el.innerHTML = html;
+    if (streaming.text) streaming.el.lastElementChild && streaming.el.lastElementChild.classList.add("cursor");
+  }
+
+  let pinned = true;
+  $("#messages").addEventListener("scroll", () => { const m = $("#messages"); pinned = m.scrollHeight - m.scrollTop - m.clientHeight < 60; });
+  function scrollDown(force) { if (force || pinned) { const m = $("#messages"); m.scrollTop = m.scrollHeight; } }
+
+  // ------------------------------------------------------------------------------------- files from the computer
+  //
+  // No AI and no extension is involved: the page reads the files itself. Three ways in, because each has limits here:
+  //  - the IDE's own open dialog (`openidea.openFile`), one file per click;
+  //  - an <input type=file multiple> (Shift+click), when the webview allows it;
+  //  - drag and drop of files and whole folders, which is the most dependable way to bring many at once.
+  // The File System Access API (showOpenFilePicker) is not offered inside the panel's sandboxed frame, so it is not used.
+  const READ = { maxBytes: 400 * 1024, maxFiles: 40, ignoredDirs: new Set(["node_modules", ".git", "vendor", "dist", "build", "target", ".idea", ".vscode", "__pycache__", ".next", ".cache", "coverage", ".gradle", "Pods"]),
+    binaryExt: /\.(png|jpe?g|gif|webp|ico|bmp|tiff?|pdf|zip|gz|tgz|7z|rar|tar|jar|war|class|exe|dll|so|dylib|o|a|bin|mp3|mp4|mov|avi|mkv|wav|woff2?|ttf|otf|eot|sqlite|db|lock|psd|ai|iso|dmg|pyc|wasm)$/i };
+  let reading = null; // { done, total } while files are being read
+
+  const kb = (n) => (n < 1024 ? n + " B" : (n / 1024).toFixed(n < 10240 ? 1 : 0) + " KB");
+
+  // A directory entry's files, recursively, with the folder path kept in the name.
+  async function entryFiles(entry, prefix, acc, skipped) {
+    if (acc.length + skipped.ignored > 4000) return; // runaway folder
+    if (entry.isFile) {
+      await new Promise((resolve) => entry.file((f) => { acc.push({ file: f, name: prefix + entry.name }); resolve(); }, () => { skipped.err++; resolve(); }));
+    } else if (entry.isDirectory) {
+      if (READ.ignoredDirs.has(entry.name)) { skipped.ignored++; return; }
+      const reader = entry.createReader();
+      for (;;) {
+        const batch = await new Promise((resolve) => reader.readEntries(resolve, () => resolve([])));
+        if (!batch.length) break;
+        for (const child of batch) await entryFiles(child, prefix + entry.name + "/", acc, skipped);
+      }
+    }
+  }
+
+  async function looksBinary(file) {
+    if (READ.binaryExt.test(file.name)) return true;
+    const head = new Uint8Array(await file.slice(0, 8192).arrayBuffer());
+    return head.includes(0);
+  }
+
+  // Read a batch of {file, name}: skips what is binary, too big, or beyond the limit, and says what it skipped.
+  async function readFiles(list, skipped = { binary: 0, big: 0, ignored: 0, limit: 0, err: 0 }) {
+    const room = Math.max(0, READ.maxFiles - attachments.length);
+    if (list.length > room) { skipped.limit += list.length - room; list = list.slice(0, room); }
+    let ok = 0;
+    reading = { done: 0, total: list.length }; updateActivity();
+    for (const { file, name } of list) {
+      try {
+        if (file.size > READ.maxBytes) { skipped.big++; }
+        else if (await looksBinary(file)) { skipped.binary++; }
+        else {
+          const text = await file.text();
+          const item = { name, text, kind: "file", path: "disk:" + name + ":" + file.size, source: "disk", size: file.size };
+          const at = attachments.findIndex((a) => a.name === name && a.source === "disk");
+          if (at >= 0) attachments[at] = item; else attachments.push(item);
+          ok++;
+        }
+      } catch (e) { skipped.err++; }
+      reading.done++; updateActivity();
+    }
+    reading = null; updateActivity(); renderChips();
+    const why = [["binary", "skippedBinary"], ["big", "skippedBig"], ["ignored", "skippedIgnored"], ["limit", "skippedLimit"], ["err", "skippedErr"]]
+      .filter(([k]) => skipped[k]).map(([k, s]) => t(s, skipped[k]));
+    if (ok) toast(t("readN", ok) + (why.length ? " · " + t("skippedPrefix") + why.join(", ") : ""));
+    else if (why.length) toast(t("skippedPrefix") + why.join(", "), "error");
+  }
+
+  async function readFileList(files) {
+    await readFiles([...files].map((f) => ({ file: f, name: f.webkitRelativePath || f.name })));
+  }
+
+  async function readDropped(dt) {
+    const skipped = { binary: 0, big: 0, ignored: 0, limit: 0, err: 0 };
+    const acc = [];
+    const items = [...(dt.items || [])];
+    const entries = items.map((i) => (i.webkitGetAsEntry ? i.webkitGetAsEntry() : null)).filter(Boolean);
+    if (entries.length) {
+      reading = { done: 0, total: 0 }; updateActivity();
+      for (const e of entries) await entryFiles(e, "", acc, skipped);
+    } else {
+      for (const f of dt.files || []) acc.push({ file: f, name: f.name });
+    }
+    await readFiles(acc, skipped);
+  }
+
+  // The IDE's own dialog: { name, data } or null, one file at a time.
+  async function pickWithIde() {
+    const bridge = window.openidea;
+    if (!bridge || !bridge.openFile) return false;
+    try {
+      const r = await bridge.openFile({});
+      if (!r) return true; // cancelled
+      const bytes = r.data instanceof Uint8Array ? r.data : new Uint8Array(r.data || []);
+      const file = new File([bytes], r.name || "file");
+      await readFiles([{ file, name: r.name || "file" }]);
+      return true;
+    } catch (e) { return false; }
+  }
+
+  $("#filesbtn").addEventListener("click", async (e) => {
+    if (!e.shiftKey && (await pickWithIde())) return;
+    $("#fileinput").value = "";
+    $("#fileinput").click();
+  });
+  $("#fileinput").addEventListener("change", (e) => { if (e.target.files.length) readFileList(e.target.files); });
+
+  let dragDepth = 0;
+  const hasFiles = (e) => e.dataTransfer && [...(e.dataTransfer.types || [])].includes("Files");
+  window.addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; $("#droptext").textContent = t("dropHere"); $("#drop").classList.add("show"); });
+  window.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+  window.addEventListener("dragleave", (e) => { if (!hasFiles(e)) return; dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $("#drop").classList.remove("show"); });
+  window.addEventListener("drop", (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth = 0; $("#drop").classList.remove("show"); readDropped(e.dataTransfer); });
+
+  function renderChips() {
+    const c = $("#chips"); c.textContent = "";
+    if (!attachments.length) return;
+    attachments.forEach((a, idx) => {
+      const chip = document.createElement("span"); chip.className = "chip" + (a.source === "disk" ? " disk" : "");
+      chip.appendChild(document.createTextNode((a.source === "disk" ? "📄 " : "📎 ") + a.name));
+      if (a.source === "disk") { const sz = document.createElement("span"); sz.className = "sz"; sz.textContent = kb(a.size || a.text.length); chip.appendChild(sz); }
+      const x = document.createElement("button"); x.textContent = "✕"; x.title = t("remove");
+      x.onclick = () => { attachments.splice(idx, 1); renderChips(); };
+      chip.appendChild(x); c.appendChild(chip);
+    });
+    const total = attachments.reduce((n, a) => n + (a.text ? new Blob([a.text]).size : 0), 0);
+    if (total > READ.maxBytes) {
+      const warn = document.createElement("span"); warn.className = "chip";
+      warn.textContent = t("overTotal", kb(total), kb(READ.maxBytes)); warn.title = t("overTotalTip");
+      c.appendChild(warn);
+    }
+    const opts = document.createElement("span"); opts.className = "chip";
+    const lab = document.createElement("label");
+    const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = attachEdit; cb.onchange = () => { attachEdit = cb.checked; };
+    lab.appendChild(cb); lab.appendChild(document.createTextNode(t("allowEdit"))); opts.appendChild(lab);
+    if (attachments.length > 1) {
+      const clear = document.createElement("button"); clear.textContent = t("clearAttachments");
+      clear.onclick = () => { attachments = []; renderChips(); };
+      opts.appendChild(clear);
+    }
+    c.appendChild(opts);
+  }
+
+  function renderHistory() {
+    const q = $("#hsearch").value.trim().toLowerCase();
+    const list = $("#hlist"); list.textContent = "";
+    for (const c of S.conversations) {
+      if (q && !(c.title || "").toLowerCase().includes(q)) continue;
+      const row = document.createElement("div"); row.className = "hitem" + (c.id === S.chat.id ? " cur" : "");
+      const title = document.createElement("span"); title.className = "t"; title.textContent = c.title || "Chat";
+      const d = document.createElement("span"); d.className = "d"; d.textContent = new Date(c.updated).toLocaleDateString();
+      const ren = document.createElement("button"); ren.className = "ibtn"; ren.title = t("rename"); ren.textContent = "✎";
+      ren.onclick = (e) => {
+        e.stopPropagation();
+        const input = document.createElement("input");
+        input.value = c.title || ""; input.style.cssText = "flex:1;height:24px;min-width:0";
+        title.replaceWith(input); input.focus(); input.select();
+        input.onclick = (ev) => ev.stopPropagation();
+        let done = false;
+        const commit = (save) => { if (done) return; done = true; if (save && input.value.trim()) post({ op: "rename", id: c.id, title: input.value }); else renderHistory(); };
+        input.onkeydown = (ev) => { if (ev.key === "Enter") commit(true); else if (ev.key === "Escape") commit(false); };
+        input.onblur = () => commit(true);
+      };
+      const del = document.createElement("button"); del.className = "ibtn"; del.title = t("del"); del.textContent = "🗑";
+      del.onclick = (e) => { e.stopPropagation(); post({ op: "delete", id: c.id }); };
+      row.append(title, d, ren, del);
+      row.onclick = () => { post({ op: "open", id: c.id }); $("#history").classList.remove("show"); };
+      list.appendChild(row);
+    }
+  }
+
+  function applyLocale() {
+    $("#input").placeholder = t("ph");
+    $("#hint").textContent = t("hint");
+    $("#hsearch").placeholder = t("search");
+    $("#hexport").textContent = t("exportBtn"); $("#hclear").textContent = t("clear"); $("#hclose").textContent = t("close");
+    updateSend();
+    updateActivity();
+  }
+
+  function updateSend() {
+    const b = $("#send");
+    b.classList.toggle("stop", S.busy);
+    const wp = providerById(S.provider);
+    b.title = S.busy ? t("stop") : (wp && wp.web ? t("openIn", wp.name.replace(/ —.*$/, "")) : t("send"));
+    b.innerHTML = S.busy
+      ? '<svg viewBox="0 0 16 16" style="margin:auto"><rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"/></svg>'
+      : '<svg viewBox="0 0 16 16" style="margin:auto"><path d="M2.5 8 13.5 2.5 9 13.5 7.5 9z"/></svg>';
+  }
+
+  // The built-in model lists go stale: ask the provider once for the real one when a key or login exists.
+  function autoListModels() {
+    const p = providerById(S.provider);
+    if (!p || p.web || p.keyless || !p.hasKey || p.listed || autoListed[p.id] || S.busy) return;
+    autoListed[p.id] = true;
+    post({ op: "models", provider: p.id, silent: true });
+  }
+
+  // ---------- activity indicator ----------
+  function activityLabel() {
+    if (reading) return reading.total ? t("reading", reading.done, reading.total) : t("reading", 0, "…");
+    if (loginBusy) return t("phLogin");
+    if (refreshing) return t("phRefresh");
+    if (!S.busy) return "";
+    const st = streaming || {};
+    if (st.phase === "retry" && st.retry) {
+      const left = Math.max(0, Math.ceil((st.retry.until - Date.now()) / 1000));
+      return left > 0 ? t("phRetry", st.retry.provider, st.retry.status, left, st.retry.attempt, st.retry.of) : t("phRetrying", st.retry.provider);
+    }
+    const secs = st.started ? Math.max(0, Math.round((Date.now() - st.started) / 1000)) : 0;
+    let label;
+    if (st.bridgePhase && !st.text) {
+      const key = { queued: "bpQueued", picked: "bpPicked", abrindo: "bpOpening", digitando: "bpTyping", enviando: "bpSending", aguardando: "bpWaiting", escrevendo: "phWriting" }[st.bridgePhase];
+      if (key) return secs >= 2 ? `${t(key)} ${secs}s` : t(key);
+    }
+    if (st.text) label = t("phWriting");
+    else if (st.thinking) label = t("phThinking");
+    else if (st.phase === "waiting") label = t("phWaiting");
+    else label = t("phConnecting", providerName(S.provider));
+    return secs >= 2 ? `${label} ${secs}s` : label;
+  }
+  function updateActivity() {
+    const label = activityLabel();
+    const on = !!label;
+    $("#bar").classList.toggle("on", on);
+    const hint = $("#hint");
+    hint.classList.toggle("live", on);
+    hint.textContent = on ? label : (isWeb() ? t("hintWeb") : t("hint"));
+    if (streaming && streaming.el && !streaming.text && !streaming.thinking) paintStream();
+    if (on && !activityTimer) activityTimer = setInterval(updateActivity, 300);
+    if (!on && activityTimer) { clearInterval(activityTimer); activityTimer = null; }
+  }
+
+  // ---------- busy / polling ----------
+  function setBusy(v) {
+    S.busy = !!v;
+    updateSend();
+    $("#provider").disabled = S.busy; $("#refresh").disabled = S.busy;
+    $("#modelbtn").disabled = S.busy;
+    if (S.busy) startPolling(); else stopPolling();
+    updateActivity();
+  }
+  function startPolling() {
+    if (pollTimer) return;
+    const tick = () => { if (!S.busy) { pollTimer = null; return; } post({ op: "poll" }); pollTimer = setTimeout(tick, 70); };
+    tick();
+  }
+  function stopPolling() { if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; } }
+
+  // ---------- messages from the plugin ----------
+  function handle(m) {
+    switch (m.op) {
+      case "state":
+        L = /^pt/i.test(m.locale || "") ? "pt" : "en";
+        S.providers = m.providers || []; S.provider = m.provider; S.model = m.model;
+        S.chat = m.chat || { id: "", messages: [] }; S.conversations = m.conversations || [];
+        S.awaiting = !!m.awaiting; S.autoCreate = !!m.autoCreate; if (m.targets) S.targets = m.targets;
+        if (S.chat.id !== lastChatId) { localMsgs = []; lastChatId = S.chat.id; }
+        if (m.busy) {
+          streaming = { text: m.partial || "", thinking: m.thinking || "", provider: S.provider, model: S.model };
+        } else streaming = null;
+        applyLocale(); renderHeader(); renderMessages(); renderHistory(); renderChips();
+        setBusy(!!m.busy);
+        autoListModels();
+        break;
+      case "conversations": S.conversations = m.items || []; renderHistory(); break;
+      case "started":
+        // The user turn was accepted and saved: show it and open the answer bubble.
+        if (streaming && streaming.optimistic) { streaming.optimistic = false; streaming.phase = "waiting"; }
+        else {
+          S.chat.messages.push({ role: "user", text: pendingText, attached: pendingAttached });
+          streaming = { text: "", thinking: "", provider: S.provider, model: S.model, started: Date.now(), phase: "waiting" };
+          renderMessages();
+        }
+        pendingText = ""; pendingAttached = ""; restoreText = "";
+        updateActivity();
+        break;
+      case "busy": if (!S.busy) setBusy(true); break;
+      case "fallback":
+        if (streaming) { streaming.model = m.to; streaming.phase = "connecting"; }
+        toast(L === "pt" ? `${m.from} está ocupado; respondendo com ${m.to}` : `${m.from} is busy; answering with ${m.to}`);
+        renderMessages(); updateActivity();
+        break;
+      case "phase":
+        if (streaming) { streaming.bridgePhase = m.phase; }
+        updateActivity();
+        break;
+      case "retrying":
+        if (streaming) { streaming.phase = "retry"; streaming.retry = { provider: m.provider, status: m.status, attempt: m.attempt, of: m.of, until: Date.now() + m.seconds * 1000 }; }
+        updateActivity();
+        break;
+      case "idle": rollbackOptimistic(); setBusy(false); break;
+      case "delta": if (streaming) { streaming.text += m.text; paintStream(); scrollDown(); } break;
+      case "replace": if (streaming) { streaming.text = m.text; paintStream(); scrollDown(); } break;
+      case "thinking": if (streaming) { streaming.thinking += m.text; paintStream(); scrollDown(); } break;
+      case "done": {
+        // The option "save the files the AI creates into the project": the plugin decides whether this answer qualifies.
+        if (S.autoCreate && m.text && !m.stopped) setTimeout(() => post({ op: "auto-create" }), 150);
+        lastUsage = m.usage || null;
+        restoreText = "";
+        if (m.text) S.chat.messages.push({ role: "assistant", text: m.text, provider: m.provider, model: m.model });
+        streaming = null;
+        setBusy(false);
+        renderMessages();
+        if (lastUsage && (lastUsage.input || lastUsage.output)) {
+          const meta = document.createElement("div"); meta.className = "meta";
+          meta.textContent = `${lastUsage.input} → ${lastUsage.output} ${t("tokens")}` + (m.stopped ? ` · ${t("stopped")}` : "");
+          $("#messages").appendChild(meta);
+        }
+        scrollDown(true);
+        break;
+      }
+      case "error":
+        renderNotice(m.message, true);
+        if (streaming && streaming.optimistic) { rollbackOptimistic(); }
+        if (!S.busy) { pendingText = ""; pendingAttached = ""; }
+        break;
+      case "needkey": {
+        const p = providerById(m.provider); if (p) { p.hasKey = false; }
+        renderHeader();
+        break;
+      }
+      case "models-done":
+        $("#refresh").classList.remove("spin"); $("#refresh").disabled = false;
+        refreshing = false; updateActivity();
+        if (m.ok) toast(t("refreshed"));
+        break;
+      case "attach-result":
+        if (m.ok) {
+          const key = (m.path || m.name).split("/").pop();
+          const item = { name: m.name, text: m.text, kind: m.kind, path: m.path || m.name };
+          const at = attachments.findIndex((a) => a.path === item.path);
+          if (at >= 0) attachments[at] = item; else attachments.push(item);
+          const ti = S.targets.findIndex((f) => f.name === key);
+          if (ti >= 0) S.targets[ti].text = m.text; else S.targets.push({ name: key, text: m.text });
+          renderChips(); renderMessages();
+          if (attachments.length > 1) toast(t("attachedN", attachments.length));
+        } else toast(m.message || t("attachNone"), "error");
+        break;
+      case "auto-created": {
+        const c = m.created || [], sk = m.skipped || [], f = m.failed || [];
+        if (c.length) toast(t("autoCreated", c.join(", ")));
+        const lines = [];
+        if (sk.length) lines.push(t("autoSkipped", sk.join(", ")));
+        for (const x of f) lines.push(x);
+        if (lines.length) renderNotice(lines.join("\n"), f.length > 0);
+        break;
+      }
+      case "create-result":
+        if (m.ok) { toast(t("created", m.path)); lastNotice = null; renderNotice(); }
+        else if (m.confirm && lastCreate) {
+          renderNotice(m.message, true);
+          const n = $("#notice"); const row = n.querySelector(".row");
+          const force = document.createElement("button"); force.className = "btn primary"; force.textContent = t("replaceFile");
+          force.onclick = () => { lastNotice = null; renderNotice(); post({ op: "create-file", code: lastCreate.code, file: lastCreate.file, force: true }); };
+          if (row) row.insertBefore(force, row.firstChild);
+        } else renderNotice(m.message || "Could not create the file", true);
+        break;
+      case "apply-all-result": {
+        const res = m.results || [];
+        for (const r of res) {
+          if (r.status !== "done") continue;
+          const ti = S.targets.findIndex((f) => f.name === r.name);
+          if (ti >= 0) S.targets[ti].text = r.text;
+        }
+        const done = res.filter((r) => r.status === "done");
+        const bad = res.filter((r) => r.status !== "done");
+        toast(t("appliedAll", done.length, res.length), bad.length ? "error" : "");
+        if (bad.length) renderNotice(bad.map((r) => `${r.file || t("blockN", res.indexOf(r) + 1)}: ${r.message}`).join("\n") + "\n" + t("applyOneByOne"), true);
+        break;
+      }
+      case "apply-result":
+        if (m.ok) {
+          const ti = S.targets.findIndex((f) => f.name === m.name);
+          if (ti >= 0) S.targets[ti].text = m.text;
+          toast(t("applied", m.name));
+        }
+        else if (m.confirm) {
+          // The plugin held it back because it does not look like what was attached: let the user decide.
+          renderNotice(m.message, true);
+          const n = $("#notice"); const row = n.querySelector(".row");
+          const force = document.createElement("button"); force.className = "btn primary"; force.textContent = t("applyAnyway");
+          force.onclick = () => { lastNotice = null; renderNotice(); post({ op: "apply", code: lastApplyCode, file: lastApplyFile, force: true }); };
+          if (row) row.insertBefore(force, row.firstChild);
+        } else renderNotice(m.message || "Could not apply", true);
+        break;
+      case "reply-text": {
+        const txt = (m.text || "").trim();
+        if (!m.auto && !txt) toast(t("clipEmpty"), "error");
+        break;
+      }
+      case "web-sent":
+        if (m.copied) {
+          lastNotice = null; renderNotice();
+          localMsgs.push({ role: "note", provider: m.provider, name: m.name, prompt: m.prompt || "", reused: !!m.reused });
+          S.awaiting = true;
+          pinned = true; renderMessages();
+          toast(m.reused ? t("cardTitleReuse", m.name.replace(/ —.*$/, "")) : t("cardTitle", m.name.replace(/ —.*$/, "")));
+        } else renderNotice(t("webNoCopy"), true);
+        break;
+      case "login-waiting": loginBusy = true; renderNotice(); updateActivity(); break;
+      case "login-result":
+        loginBusy = false; updateActivity();
+        if (m.ok) { toast(L === "pt" ? "Login concluído" : "Signed in"); }
+        else renderNotice(m.message || "Login failed", true);
+        if (m.ok) { lastNotice = null; renderHeader(); }
+        break;
+      case "export": saveText(m.name || "chat.md", m.markdown || ""); break;
+    }
+  }
+
+  // The message was shown at once; if the provider refused it, take it back and give the text to the user again.
+  function rollbackOptimistic() {
+    if (!streaming || !streaming.optimistic) return;
+    const msgs = S.chat.messages;
+    if (msgs.length && msgs[msgs.length - 1].role === "user") msgs.pop();
+    streaming = null;
+    if (restoreText && !$("#input").value) { $("#input").value = restoreText; autosize(); }
+    restoreText = "";
+    renderMessages();
+  }
+
+  async function saveText(name, text) {
+    try {
+      if (bridge.saveFile) { await bridge.saveFile({ name, data: new TextEncoder().encode(text), filters: [{ name: "Markdown", extensions: ["md"] }] }); return; }
+    } catch (e) { console.error(e); }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" })); a.download = name;
+    document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+
+  // ---------- user actions ----------
+  let pendingText = "", pendingAttached = "";
+  const attachmentPayload = () => attachments.map((a) => ({ name: a.name, text: a.text, kind: a.kind }));
+  const attachmentLabel = () => attachments.map((a) => a.name).join(", ");
+
+  function webSend() {
+    const text = $("#input").value.trim();
+    if (!text && !attachments.length) return;
+    const shown = text || (L === "pt" ? "Veja o conteúdo anexado e responda." : "Please look at the attached content and respond.");
+    post({ op: "web-send", provider: S.provider, text, attachments: attachmentPayload(), edit: attachEdit && attachments.length > 0 });
+    $("#input").value = ""; attachments = []; renderChips(); autosize(); pinned = true; renderMessages();
+  }
+  function pasteReply() { post({ op: "read-reply", auto: false }); }
+  function addReply(txt, provider) {
+    localMsgs.push({ role: "assistant", text: txt, provider: provider || S.provider, model: "" });
+    awaitingReply = null; lastNotice = null; renderNotice(); pinned = true; renderMessages();
+  }
+
+  function send() {
+    if (S.busy) { post({ op: "stop" }); return; }
+    if (isWeb()) { webSend(); return; }
+    const text = $("#input").value.trim();
+    if (!text && !attachments.length) return;
+    pendingText = text || (L === "pt" ? "Veja o conteúdo anexado e responda." : "Please look at the attached content and respond.");
+    pendingAttached = attachmentLabel();
+    restoreText = text;
+    post({ op: "send", text, attachments: attachmentPayload(), edit: attachEdit && attachments.length > 0 });
+    S.chat.messages.push({ role: "user", text: pendingText, attached: pendingAttached });
+    streaming = { text: "", thinking: "", provider: S.provider, model: S.model, started: Date.now(), phase: "connecting", optimistic: true };
+    $("#input").value = ""; attachments = []; renderChips(); autosize();
+    pinned = true; renderMessages();
+    setBusy(true);
+  }
+  function autosize() { const i = $("#input"); i.style.height = "auto"; i.style.height = Math.min(i.scrollHeight, 180) + "px"; }
+
+  $("#send").addEventListener("click", send);
+  $("#input").addEventListener("input", autosize);
+  $("#input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+  $("#provider").addEventListener("change", (e) => { S.provider = e.target.value; S.model = ""; post({ op: "pref", provider: S.provider }); });
+  // ---- model picker: a searchable list plus "use this id" for anything not listed ----
+  let modelActive = 0;
+  function modelChoices() {
+    const p = providerById(S.provider);
+    const q = $("#modelq").value.trim();
+    const all = p ? p.models.slice() : [];
+    if (S.model && !all.includes(S.model)) all.unshift(S.model);
+    const f = all.filter((m) => !q || m.toLowerCase().includes(q.toLowerCase()));
+    return { f, q, exact: all.includes(q) };
+  }
+  function renderModelList() {
+    const { f, q, exact } = modelChoices();
+    const list = $("#modellist"); list.textContent = "";
+    modelActive = Math.max(0, Math.min(modelActive, f.length + (q && !exact ? 1 : 0) - 1));
+    let idx = 0;
+    for (const m of f) {
+      const d = document.createElement("div"); d.className = "mopt" + (m === S.model ? " cur" : "") + (idx === modelActive ? " act" : "");
+      d.textContent = m; d.dataset.model = m; list.appendChild(d); idx++;
+    }
+    if (q && !exact) {
+      const d = document.createElement("div"); d.className = "mopt custom" + (idx === modelActive ? " act" : "");
+      d.textContent = t("useId", q); d.dataset.model = q; list.appendChild(d); idx++;
+    }
+    if (!idx) { const e = document.createElement("div"); e.className = "mempty"; e.textContent = t("noModels"); list.appendChild(e); }
+  }
+  function openModelPop() {
+    if (S.busy) return;
+    $("#modelq").value = ""; modelActive = 0;
+    $("#modelpop").classList.add("show"); renderModelList(); $("#modelq").focus();
+  }
+  function closeModelPop() { $("#modelpop").classList.remove("show"); }
+  function chooseModel(m) {
+    m = (m || "").trim(); closeModelPop();
+    if (!m) return;
+    S.model = m; $("#modeltxt").textContent = m; post({ op: "pref", model: m });
+  }
+  $("#modelbtn").addEventListener("click", () => ($("#modelpop").classList.contains("show") ? closeModelPop() : openModelPop()));
+  $("#modelq").addEventListener("input", () => { modelActive = 0; renderModelList(); });
+  $("#modelq").addEventListener("keydown", (e) => {
+    const n = $("#modellist").querySelectorAll(".mopt").length;
+    if (e.key === "ArrowDown") { e.preventDefault(); modelActive = Math.min(modelActive + 1, n - 1); renderModelList(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); modelActive = Math.max(modelActive - 1, 0); renderModelList(); }
+    else if (e.key === "Enter") { e.preventDefault(); const el = $("#modellist").querySelectorAll(".mopt")[modelActive]; chooseModel(el ? el.dataset.model : $("#modelq").value); }
+    else if (e.key === "Escape") closeModelPop();
+  });
+  $("#modellist").addEventListener("mousedown", (e) => { const el = e.target.closest(".mopt"); if (el) { e.preventDefault(); chooseModel(el.dataset.model); } });
+  document.addEventListener("mousedown", (e) => { if (!e.target.closest("#modelbox")) closeModelPop(); });
+  $("#refresh").addEventListener("click", () => { $("#refresh").classList.add("spin"); $("#refresh").disabled = true; refreshing = true; updateActivity(); post({ op: "models", provider: S.provider }); });
+  $("#signout").addEventListener("click", () => post({ op: "logout-google" }));
+  let delTimer = null;
+  $("#delbtn").addEventListener("click", () => {
+    const b = $("#delbtn");
+    if (b.classList.contains("armed")) {
+      clearTimeout(delTimer); b.classList.remove("armed"); b.title = t("delChat");
+      const id = S.chat && S.chat.id;
+      if (id) { post({ op: "delete", id }); localMsgs = []; toast(t("deleted")); }
+      return;
+    }
+    b.classList.add("armed"); b.title = t("delConfirm"); toast(t("delConfirm"));
+    delTimer = setTimeout(() => { b.classList.remove("armed"); b.title = t("delChat"); }, 3000);
+  });
+  $("#newbtn").addEventListener("click", () => post({ op: "new" }));
+  $("#setbtn").addEventListener("click", () => post({ op: "settings" }));
+  $("#pastebtn").addEventListener("click", pasteReply);
+  $("#attach").addEventListener("click", () => post({ op: "attach" }));
+  $("#hbtn").addEventListener("click", () => { $("#history").classList.toggle("show"); renderHistory(); });
+  $("#hclose").addEventListener("click", () => $("#history").classList.remove("show"));
+  $("#hsearch").addEventListener("input", renderHistory);
+  $("#hexport").addEventListener("click", () => post({ op: "export", id: S.chat.id }));
+  $("#hclear").addEventListener("click", (e) => {
+    const b = e.currentTarget;
+    if (b.dataset.armed) { post({ op: "clear" }); delete b.dataset.armed; b.textContent = t("clear"); $("#history").classList.remove("show"); }
+    else { b.dataset.armed = "1"; b.textContent = t("confirmClear"); setTimeout(() => { delete b.dataset.armed; b.textContent = t("clear"); }, 3000); }
+  });
+  $("#messages").addEventListener("click", (e) => {
+    const exp = e.target.closest("[data-expand]");
+    if (exp) {
+      const openAll = exp.getAttribute("data-expand") === "1";
+      exp.closest(".bubble").querySelectorAll(".pre").forEach((p) => setBlock(p, openAll));
+      return;
+    }
+    const all = e.target.closest("[data-applyall]");
+    if (all) {
+      const items = [...all.closest(".bubble").querySelectorAll(".pre")]
+        .filter((p) => p.getAttribute("data-file") || S.targets.length === 1)
+        .map((p) => ({ code: p.querySelector("code").textContent, file: p.getAttribute("data-file") || "", mode: p.getAttribute("data-patch") === "1" ? "part" : "whole" }));
+      all.disabled = true; setTimeout(() => (all.disabled = false), 1500);
+      toast(t("applyingAll", items.length));
+      post({ op: "apply-all", items });
+      return;
+    }
+    const head = e.target.closest(".phead");
+    if (head && !e.target.closest("button")) {
+      const pre = head.closest(".pre");
+      setBlock(pre, pre.getAttribute("data-open") !== "1");
+      return;
+    }
+    const create = e.target.closest("[data-create]");
+    if (create) {
+      const code = create.closest(".pre").querySelector("code").textContent;
+      const file = create.getAttribute("data-file") || "";
+      lastCreate = { code, file };
+      post({ op: "create-file", code, file });
+      return;
+    }
+    const part = e.target.closest("[data-apply-part]");
+    if (part) {
+      const code = part.closest(".pre").querySelector("code").textContent;
+      const file = part.getAttribute("data-file") || "";
+      lastApplyCode = code; lastApplyFile = file;
+      post({ op: "apply", mode: "part", code, file });
+      return;
+    }
+    const ap = e.target.closest("[data-apply]"), df = e.target.closest("[data-diff]");
+    if (ap || df) {
+      const code = (ap || df).closest(".pre").querySelector("code").textContent;
+      const file = ((ap || df).getAttribute("data-file") || "");
+      if (ap) { lastApplyCode = code; lastApplyFile = file; post({ op: "apply", code, file }); }
+      else {
+        const f = S.targets.find((x) => x.name === file) || (S.targets.length === 1 ? S.targets[0] : null);
+        if (f) post({ op: "open-diff", left: f.text, right: code, leftLabel: L === "pt" ? "Atual" : "Current", rightLabel: L === "pt" ? "Proposto" : "Proposed", title: f.name, fileName: f.name });
+        else toast(t("whichFile"), "error");
+      }
+      return;
+    }
+    const btn = e.target.closest("[data-copy]");
+    if (!btn) return;
+    const code = btn.closest(".pre").querySelector("code").textContent;
+    const done = () => { btn.textContent = t("copied"); setTimeout(() => (btn.textContent = t("copy")), 1200); };
+    if (navigator.clipboard) navigator.clipboard.writeText(code).then(done, () => { post({ op: "copy", text: code }); done(); });
+    else { post({ op: "copy", text: code }); done(); }
+  });
+  function setBlock(pre, open) {
+    pre.setAttribute("data-open", open ? "1" : "0");
+    const tog = pre.querySelector(".tog"); if (tog) tog.textContent = open ? "▾" : "▸";
+    blockOpen[pre.getAttribute("data-key")] = open;
+  }
+  // Back from the browser: if the clipboard now holds something other than the question, that is the answer.
+  window.addEventListener("focus", () => { if (!S.busy) post({ op: "hello" }); });
+
+  bridge.onMessage((raw) => { try { handle(JSON.parse(raw)); } catch (e) { console.error("bad message", e, raw); } });
+
+  applyLocale();
+  post({ op: "hello" });
+})();
+</script>
+</body>
+</html>

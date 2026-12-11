@@ -1,0 +1,6 @@
+target/
+dist/
+*.oiplugin
+*.key
+bridge/extension/.key.b64
+bridge/relay/host.sh

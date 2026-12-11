@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Multi Chat Bridge</title>
+<style>
+  :root { color-scheme: light dark; --bg: #1f2024; --panel: #2a2c31; --text: #e3e4e8; --muted: #9a9ea8; --border: #3b3e45; --accent: #4c8dff; --ok: #4caf72; --warn: #e0a84c; --err: #e06c75; }
+  @media (prefers-color-scheme: light) { :root { --bg: #fff; --panel: #f3f4f7; --text: #1d1f24; --muted: #6a6f7a; --border: #d9dce3; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; width: 380px; background: var(--bg); color: var(--text); font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  header b { flex: 1; font-size: 14px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; margin-right: 5px; }
+  .dot.ok { background: var(--ok); } .dot.bad { background: var(--err); } .dot.wait { background: var(--warn); }
+  section { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .row.between { justify-content: space-between; }
+  .muted { color: var(--muted); font-size: 12px; }
+  button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 3px 9px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger:hover { border-color: var(--err); color: var(--err); }
+  #estado { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+  #estado.erro { color: var(--err); }
+  #barra { height: 3px; border-radius: 2px; background: var(--border); overflow: hidden; margin: 6px 0; position: relative; }
+  #barra.ativa::after { content: ""; position: absolute; top: 0; bottom: 0; width: 35%; background: var(--accent); animation: corre 1.1s ease-in-out infinite; }
+  @keyframes corre { 0% { left: -35%; } 100% { left: 100%; } }
+  #aviso { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--err) 14%, transparent); border: 1px solid var(--err); display: none; white-space: pre-wrap; }
+  #aviso.show { display: block; }
+  #aviso small { display: block; color: var(--muted); margin-top: 3px; }
+  label.opt { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  #historico { max-height: 300px; overflow-y: auto; padding: 0; }
+  .item { border-bottom: 1px solid var(--border); padding: 8px 12px; }
+  .item:last-child { border-bottom: 0; }
+  .item .titulo { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+  .item .meta { color: var(--muted); font-size: 11px; }
+  .item .corpo { display: none; margin-top: 6px; }
+  .item.aberto .corpo { display: block; }
+  .item pre { margin: 4px 0; padding: 6px 8px; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; max-height: 140px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.4 ui-monospace, Menlo, monospace; }
+  .item .acoes { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+  .tag { font-size: 10px; padding: 0 6px; border-radius: 99px; border: 1px solid var(--border); margin-left: 6px; }
+  .tag.erro { color: var(--err); border-color: var(--err); }
+  #vazio { padding: 14px 12px; color: var(--muted); }
+  footer { padding: 8px 12px; display: flex; justify-content: space-between; align-items: center; }
+</style>
+</head>
+<body>
+<header>
+  <b>Multi Chat Bridge</b>
+  <span class="muted"><span class="dot" id="dotPonte"></span><span id="txtPonte">ponte</span></span>
+  <span class="muted"><span class="dot" id="dotGemini"></span><span id="txtGemini">Gemini</span></span>
+</header>
+
+<section>
+  <div id="estado">Parado</div>
+  <div id="barra"></div>
+  <div class="muted" id="detalhe">Esperando uma pergunta do OpenIDEA.</div>
+  <div id="aviso"></div>
+  <div class="row" style="margin-top:8px">
+    <button id="testar">Testar conexão</button>
+    <button id="abrir">Abrir Gemini</button>
+  </div>
+</section>
+
+<section>
+  <label class="opt">
+    <input type="checkbox" id="baixarAuto">
+    <span>Enviar e baixar automaticamente como <b>.md</b></span>
+  </label>
+  <div class="muted" style="margin-top:4px">Cada resposta concluída vira um arquivo em Downloads/Multi Chat.</div>
+  <label class="opt" style="margin-top:10px">
+    <input type="checkbox" id="segundoPlano">
+    <span>Manter o Gemini em <b>segundo plano</b> (janela minimizada)</span>
+  </label>
+  <div class="muted" style="margin-top:4px">O Gemini fica numa janela própria, minimizada, sem tirar o foco. O Chrome precisa estar aberto e logado no Google.</div>
+  <div id="avisoDownload" class="muted" style="color:var(--err)"></div>
+</section>
+
+<section class="row between" style="border-bottom:0; padding-bottom:4px">
+  <b>Últimas perguntas</b>
+  <button id="limpar" class="danger">Limpar histórico</button>
+</section>
+<div id="historico"></div>
+<div id="vazio" style="display:none">Nada ainda. As últimas 15 perguntas e respostas aparecem aqui.</div>
+
+<footer class="muted"><span id="versao"></span><span>Só atua em gemini.google.com</span></footer>
+<script src="popup.js"></script>
+</body>
+</html>
