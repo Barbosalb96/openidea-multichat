@@ -1,5 +1,7 @@
 # Multi Chat Bridge: Gemini on the website, answered inside OpenIDEA
 
+> Visão geral do projeto, scripts e requisitos: veja o [README principal](../README.md). Este arquivo detalha só a ponte.
+
 This lets the **Multi Chat** plugin ask *your own* conversation on `gemini.google.com` (your account and plan, no API
 key) and show the answer in the OpenIDEA panel, without you switching to Chrome, copying or pasting.
 
