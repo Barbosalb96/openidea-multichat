@@ -42,6 +42,74 @@ pub fn is_binary(rel: &str) -> bool {
     }
 }
 
+/// How much of the project the plugin may put in a question.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// The project map and the files the question points to, picked by the plugin. The default.
+    #[default]
+    Project,
+    /// Only what the user attaches or names with `@`: no map, no automatic files, and the model cannot ask for more.
+    Manual,
+    /// No project at all: the question and the attachments, as in a plain chat.
+    Off,
+}
+
+impl Mode {
+    /// Unknown text means the default, so a damaged setting never turns the project off.
+    pub fn parse(text: &str) -> Mode {
+        match text.trim() {
+            "manual" => Mode::Manual,
+            "off" => Mode::Off,
+            _ => Mode::Project,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Project => "project",
+            Mode::Manual => "manual",
+            Mode::Off => "off",
+        }
+    }
+}
+
+/// A working folder written as `src/Models`: no absolute path, no `..`. Empty means the whole project. An invalid one
+/// is an error, never "the whole project", so a typo cannot widen what is sent.
+pub fn normalize_scope(raw: &str) -> Result<String, String> {
+    let text = raw.trim().trim_matches('`');
+    let text = text.strip_prefix("./").unwrap_or(text).trim_end_matches('/');
+    if text.is_empty() {
+        return Ok(String::new());
+    }
+    if text.starts_with('/') || text.starts_with('~') || text.contains('\\') || text.contains(':') || text.contains('\0') {
+        return Err(format!("'{raw}' não é uma pasta dentro do projeto. Use um caminho relativo, como src/Models."));
+    }
+    if text.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+        return Err(format!("'{raw}' não é um caminho válido. Use algo como src/Models."));
+    }
+    if is_ignored(text) {
+        return Err(format!("'{raw}' fica em uma pasta que o plugin ignora."));
+    }
+    Ok(text.to_string())
+}
+
+/// Is `path` the working folder or inside it? An empty scope covers the whole project.
+pub fn in_scope(path: &str, scope: &str) -> bool {
+    scope.is_empty() || path == scope || path.strip_prefix(scope).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The project map of a working folder, drawn from the folder down: `src/Models/` and what is inside it.
+pub fn build_scoped_tree(paths: &[String], scope: &str, max_depth: usize) -> String {
+    if scope.is_empty() {
+        return build_project_tree(paths, max_depth);
+    }
+    let prefix = format!("{scope}/");
+    let inside: Vec<String> = paths.iter().filter_map(|p| p.strip_prefix(&prefix).map(str::to_string)).collect();
+    let tree = build_project_tree(&inside, max_depth);
+    let indented: String = tree.lines().map(|l| format!("  {l}\n")).collect();
+    format!("{scope}/\n{indented}")
+}
+
 const SAFE_ENV_SUFFIXES: [&str; 4] = [".example", ".sample", ".dist", ".template"];
 
 /// Files that usually hold passwords, tokens or private keys. They are never sent to a chat, never read for the model
@@ -664,6 +732,46 @@ mod tests {
         assert_eq!(unresolved, paths(&[".env"]));
         assert!(relevant_paths("o que tem no env?", &all, 5).is_empty());
         assert!(parse_trace_refs("erro em .env:3", &all).is_empty());
+    }
+
+    #[test]
+    fn the_mode_defaults_to_the_whole_project_and_never_by_accident_off() {
+        assert_eq!(Mode::parse("manual"), Mode::Manual);
+        assert_eq!(Mode::parse("off"), Mode::Off);
+        assert_eq!(Mode::parse("project"), Mode::Project);
+        for odd in ["", "OFF", "banana", "  "] {
+            assert_eq!(Mode::parse(odd), Mode::Project, "{odd:?}");
+        }
+        for mode in [Mode::Project, Mode::Manual, Mode::Off] {
+            assert_eq!(Mode::parse(mode.as_str()), mode);
+        }
+    }
+
+    #[test]
+    fn a_working_folder_is_checked() {
+        assert_eq!(normalize_scope(""), Ok(String::new()));
+        assert_eq!(normalize_scope("  "), Ok(String::new()));
+        assert_eq!(normalize_scope("src/Models/"), Ok("src/Models".into()));
+        assert_eq!(normalize_scope("./src"), Ok("src".into()));
+        for bad in ["/etc", "~/x", "../fora", "a/../b", "a\\b", "C:/x", "a//b", "vendor/x", "node_modules"] {
+            assert!(normalize_scope(bad).is_err(), "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn the_scope_covers_the_folder_and_not_its_neighbours() {
+        assert!(in_scope("src/Models/User.php", "src/Models"));
+        assert!(in_scope("src/Models", "src/Models"));
+        assert!(!in_scope("src/ModelsOld/User.php", "src/Models"));
+        assert!(!in_scope("src/Core/Database.php", "src/Models"));
+        assert!(in_scope("anything/at/all.php", ""));
+    }
+
+    #[test]
+    fn the_scoped_tree_starts_at_the_folder() {
+        let all = paths(&["src/Models/User.php", "src/Models/Post.php", "src/Core/Router.php", "composer.json"]);
+        assert_eq!(build_scoped_tree(&all, "src/Models", MAX_TREE_DEPTH), "src/Models/\n  Post.php\n  User.php\n");
+        assert_eq!(build_scoped_tree(&all, "", MAX_TREE_DEPTH), build_project_tree(&all, MAX_TREE_DEPTH));
     }
 
     #[test]

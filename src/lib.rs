@@ -157,11 +157,17 @@ struct IndexEntry {
 struct Prefs {
     provider: String,
     model: String,
+    /// How much of the project goes into a question to the Gemini site: "project", "manual" or "off".
+    #[serde(default)]
+    ctx_mode: String,
+    /// A working folder inside the project ("src/Models"); empty is the whole project. Used in "project" mode.
+    #[serde(default)]
+    ctx_scope: String,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { provider: "web-gemini".into(), model: String::new() }
+        Self { provider: "web-gemini".into(), model: String::new(), ctx_mode: String::new(), ctx_scope: String::new() }
     }
 }
 
@@ -550,6 +556,7 @@ impl Chat {
             .unwrap_or_else(|| Prefs {
                 provider: host::setting_string("provider").unwrap_or_else(|| Prefs::default().provider),
                 model: host::setting_string("model").unwrap_or_default(),
+                ..Prefs::default()
             });
         if find_provider(&self.prefs.provider).is_none() {
             self.prefs = Prefs::default();
@@ -609,6 +616,8 @@ impl Chat {
             "providers": providers,
             "provider": self.prefs.provider,
             "model": self.prefs.model,
+            "ctxMode": self.ctx_mode().as_str(),
+            "ctxScope": self.prefs.ctx_scope,
             "conversations": load_index(),
             "chat": self.conversation,
             "busy": busy,
@@ -652,8 +661,28 @@ impl Chat {
                 self.prefs.model = model.to_string();
             }
         }
+        if let Some(mode) = msg["ctxMode"].as_str() {
+            self.prefs.ctx_mode = context::Mode::parse(mode).as_str().to_string();
+        }
+        if let Some(scope) = msg["ctxScope"].as_str() {
+            match context::normalize_scope(scope) {
+                Ok(scope) => self.prefs.ctx_scope = scope,
+                // The panel gets the saved value back below, so a bad folder is never shown as if it had been taken.
+                Err(message) => self.post_error(message),
+            }
+        }
         self.save_prefs();
         self.send_state();
+    }
+
+    /// How much of the project goes into a question (the panel's "Projeto / Só anexos e @ / Sem projeto" control).
+    fn ctx_mode(&self) -> context::Mode {
+        context::Mode::parse(&self.prefs.ctx_mode)
+    }
+
+    /// The working folder, only while the whole-project mode is on.
+    fn ctx_scope(&self) -> &str {
+        if self.ctx_mode() == context::Mode::Project { &self.prefs.ctx_scope } else { "" }
     }
 
     fn turns_for_request(&self, pending: &StoredMessage) -> Vec<Turn> {
@@ -933,10 +962,20 @@ impl Chat {
         self.post(json!({ "op": "context-status", "text": text.into() }));
     }
 
-    /// The text sent to the Chrome extension. On a new Gemini conversation the agent rules come first and the whole
-    /// project map is sent; afterwards only the map (if it changed) and the files that are new or changed.
+    /// The text sent to the Chrome extension, by the panel's context mode:
+    /// - "project": the agent rules (or a reminder), the project map and the files the question points to, inside the
+    ///   working folder when one is set. Afterwards only the map (if it changed) and the files that are new or changed.
+    /// - "manual": only what the user attached or named with `@`.
+    /// - "off": the question and the attachments, as in a plain chat.
     fn bridge_prompt(&mut self, question: &str, files: &[Attachment], new_chat: bool, ctx: Option<&Invocation>) -> String {
-        let gathered = self.gather_context(question, files, ctx);
+        let mode = self.ctx_mode();
+        if mode == context::Mode::Off {
+            if ctx.is_some() {
+                self.status("📎 Sem projeto: só a pergunta e os anexos. Enviando para o Gemini...");
+            }
+            return web_prompt(question, files, false);
+        }
+        let gathered = self.gather_context(question, files, ctx, mode);
         if new_chat {
             self.agent.memory.reset();
         }
@@ -956,9 +995,13 @@ impl Chat {
         }
     }
 
-    /// What the question brings from the workspace: the attached text, the files it names or that match its words, and
-    /// the project map. Without a project open there is only the attached text.
-    fn gather_context(&self, question: &str, files: &[Attachment], ctx: Option<&Invocation>) -> Gathered {
+    /// What the question brings from the workspace. Always the attached text. In "project" mode also the project map
+    /// (of the working folder, if one is set), the files a pasted error names, and a guess by word when nothing was
+    /// named. In "manual" mode no map and no guessing: only the files named with `@`. Without a project open there is
+    /// only the attached text.
+    fn gather_context(&self, question: &str, files: &[Attachment], ctx: Option<&Invocation>, mode: context::Mode) -> Gathered {
+        let manual = mode == context::Mode::Manual;
+        let scope = self.ctx_scope().to_string();
         let mut candidates: Vec<Candidate> = files
             .iter()
             .map(|f| Candidate { path: f.name.clone(), content: f.text.clone(), priority: 0, lines: None })
@@ -970,12 +1013,23 @@ impl Chat {
             return Gathered { tree: None, budget: context::fit_budget(candidates, MAX_CONTEXT_CHARS) };
         };
 
-        self.status("🔍 Mapeando estrutura do projeto...");
-        let all = project_paths(&project);
-        let tree = (!all.is_empty()).then(|| context::build_project_tree(&all, context::MAX_TREE_DEPTH));
+        if manual {
+            self.status("📎 Modo manual: só anexos e arquivos citados com @...");
+        } else if scope.is_empty() {
+            self.status("🔍 Mapeando estrutura do projeto...");
+        } else {
+            self.status(format!("🔍 Mapeando estrutura de {scope}/..."));
+        }
+        let everything = project_paths(&project);
+        // The working folder limits what the plugin picks on its own; a file named with `@` is the user's own choice.
+        let scoped: Vec<String> = everything.iter().filter(|p| context::in_scope(p, &scope)).cloned().collect();
+        if !manual && !scope.is_empty() && scoped.is_empty() {
+            self.status(format!("⚠ Não há arquivos em {scope}/. Confira o nome da pasta de trabalho."));
+        }
+        let tree = (!manual && !scoped.is_empty()).then(|| context::build_scoped_tree(&everything, &scope, context::MAX_TREE_DEPTH));
 
         let mentions = context::parse_mentions(question);
-        let (mentioned, unresolved) = context::resolve_mentions(&mentions, &all);
+        let (mentioned, unresolved) = context::resolve_mentions(&mentions, &everything);
         for secret in mentions.iter().filter(|m| context::is_sensitive(m)) {
             self.status(format!("⚠ {secret} pode ter senhas e não é enviado ao chat. Cole só o trecho que precisa."));
         }
@@ -984,17 +1038,19 @@ impl Chat {
             self.status(format!("⚠ Não encontrei no projeto: {}", missing.iter().map(|m| m.as_str()).collect::<Vec<_>>().join(", ")));
         }
         let mut wanted: Vec<(String, u8, Option<usize>)> = mentioned.into_iter().map(|p| (p, 1, None)).collect();
-        // A pasted error names the files that matter, and the line: they come before any guess by word.
-        let traced = context::parse_trace_refs(question, &all);
-        for found in traced.iter().take(8) {
-            if !wanted.iter().any(|(w, _, _)| *w == found.path) {
-                wanted.push((found.path.clone(), 1, found.line));
+        if !manual {
+            // A pasted error names the files that matter, and the line: they come before any guess by word.
+            let traced = context::parse_trace_refs(question, &scoped);
+            for found in traced.iter().take(8) {
+                if !wanted.iter().any(|(w, _, _)| *w == found.path) {
+                    wanted.push((found.path.clone(), 1, found.line));
+                }
             }
-        }
-        if wanted.is_empty() {
-            // Nothing was named: guess by the words of the question.
-            for path in context::relevant_paths(question, &all, 5) {
-                wanted.push((path, 2, None));
+            if wanted.is_empty() {
+                // Nothing was named: guess by the words of the question.
+                for path in context::relevant_paths(question, &scoped, 5) {
+                    wanted.push((path, 2, None));
+                }
             }
         }
         if !wanted.is_empty() {
@@ -1022,6 +1078,12 @@ impl Chat {
     /// Runs when the extension reports the answer complete. If the answer asked to read files, they are read and sent
     /// back in the same conversation; otherwise the answer is shown, and any changes it asked for are proposed.
     fn after_bridge_answer(&mut self, mut active: ActiveStream, ctx: Option<&Invocation>) {
+        if self.ctx_mode() == context::Mode::Off {
+            // No project in this mode: the answer is plain text, whatever it contains.
+            self.agent.round = 0;
+            self.agent.corrected = false;
+            return self.finish_stream(active);
+        }
         let parsed = agent::parse_actions(&active.text);
         let decision = agent::decide(&parsed, self.agent.round, self.agent.corrected);
         host::log(
@@ -1096,6 +1158,8 @@ impl Chat {
 
     /// Reads the files an answer asked for, checking each path first. A failure is reported to the model in the result.
     fn read_for_agent(&self, paths: &[String], project: &Project) -> Vec<(String, Result<String, String>)> {
+        let manual = self.ctx_mode() == context::Mode::Manual;
+        let scope = self.ctx_scope().to_string();
         paths
             .iter()
             .map(|raw| {
@@ -1103,6 +1167,12 @@ impl Chat {
                     Ok(path) => path,
                     Err(message) => return (raw.clone(), Err(message)),
                 };
+                if manual {
+                    return (path, Err("modo manual: o plugin só envia o que o usuário anexa ou cita com @".into()));
+                }
+                if !context::in_scope(&path, &scope) {
+                    return (path, Err(format!("fora da pasta de trabalho ({scope}/): o usuário limitou o trabalho a ela")));
+                }
                 if context::is_ignored(&path) {
                     return (path, Err("essa pasta é ignorada pelo plugin".into()));
                 }
@@ -1133,10 +1203,14 @@ impl Chat {
     /// Works out each change against the file as it is now. Nothing is written here.
     fn plan_changes(&self, actions: &[agent::Action], ctx: Option<&Invocation>) -> Vec<Result<agent::Change, String>> {
         let project = ctx.and_then(|c| c.project());
+        let scope = self.ctx_scope().to_string();
         actions
             .iter()
             .map(|action| {
                 let path = action_path(action);
+                if !context::in_scope(path, &scope) {
+                    return Err(format!("{path} fica fora da pasta de trabalho ({scope}/); não altero esse arquivo."));
+                }
                 if context::is_ignored(path) {
                     return Err(format!("{path} fica em uma pasta que o plugin ignora; não altero esse arquivo."));
                 }

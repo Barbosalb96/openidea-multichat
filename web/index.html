@@ -121,6 +121,9 @@
 
   footer { flex: 0 0 auto; padding: 6px 10px 10px; border-top: 1px solid var(--border); background: var(--panel); }
   #chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+  #scopebar { align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; }
+  #scopebar select, #scopebar input { background: var(--hover); color: inherit; border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px; font: inherit; }
+  #scopebar input { flex: 1; min-width: 0; }
   .chip { display: inline-flex; align-items: center; gap: 6px; padding: 1px 4px 1px 8px; border-radius: 99px; background: var(--hover); font-size: 12px; }
   .chip button { border: 0; background: transparent; color: var(--muted); padding: 0 4px; }
   .box { display: flex; align-items: flex-end; gap: 6px; }
@@ -189,6 +192,10 @@
 
   <footer>
     <div id="chips"></div>
+    <div id="scopebar" style="display:none">
+      <select id="ctxmode"></select>
+      <input id="ctxscope" spellcheck="false" autocomplete="off">
+    </div>
     <div class="box">
       <button class="ibtn" id="attach" title="Attach open file or selection"><svg viewBox="0 0 16 16"><path d="M13 7.5 8.2 12.3a3 3 0 0 1-4.2-4.2L9 3.2a2 2 0 0 1 2.8 2.8L7 10.8a1 1 0 0 1-1.4-1.4L10 5"/></svg></button>
       <button class="ibtn" id="filesbtn" title="Read files from this computer (click: IDE dialog · Shift+click: pick several · or drop files and folders here)"><svg viewBox="0 0 16 16"><path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v5.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z"/></svg></button>
@@ -433,7 +440,34 @@
     sel.disabled = S.busy;
     $("#signout").style.display = p && p.oauth && p.hasKey ? "" : "none";
     $("#signout").title = t("signOut");
+    renderScopeBar(p);
     renderNotice();
+  }
+
+  // How much of the project goes into a question: the whole project (optionally one folder), only what is attached or
+  // named with @, or nothing. Shown for the website provider, which is the one that receives project context.
+  function renderScopeBar(p) {
+    const bar = $("#scopebar");
+    const on = !!(p && p.bridge);
+    bar.style.display = on ? "flex" : "none";
+    if (!on) return;
+    const pt = L === "pt";
+    const mode = S.ctxMode || "project";
+    const sel = $("#ctxmode");
+    const labels = { project: pt ? "Projeto" : "Project", manual: pt ? "Só anexos e @" : "Attachments and @ only", off: pt ? "Sem projeto" : "No project" };
+    if (sel.options.length !== 3) {
+      sel.textContent = "";
+      for (const k of ["project", "manual", "off"]) { const o = document.createElement("option"); o.value = k; sel.appendChild(o); }
+    }
+    for (const o of sel.options) o.textContent = labels[o.value];
+    sel.value = mode;
+    sel.title = pt ? "Quanto do projeto vai junto com a pergunta" : "How much of the project goes with the question";
+    const scope = $("#ctxscope");
+    scope.style.display = mode === "project" ? "" : "none";
+    scope.placeholder = pt ? "Pasta de trabalho (vazio = projeto todo), ex.: src/Models" : "Working folder (empty = whole project), e.g. src/Models";
+    scope.title = scope.placeholder;
+    if (document.activeElement !== scope) scope.value = S.ctxScope || "";
+    sel.disabled = S.busy; scope.disabled = S.busy;
   }
 
   function renderNotice(message, isError) {
@@ -844,6 +878,7 @@
     updateSend();
     $("#provider").disabled = S.busy; $("#refresh").disabled = S.busy;
     $("#modelbtn").disabled = S.busy;
+    renderScopeBar(providerById(S.provider));
     if (S.busy) startPolling(); else stopPolling();
     updateActivity();
   }
@@ -862,6 +897,7 @@
         S.providers = m.providers || []; S.provider = m.provider; S.model = m.model;
         S.chat = m.chat || { id: "", messages: [] }; S.conversations = m.conversations || [];
         S.awaiting = !!m.awaiting; S.autoCreate = !!m.autoCreate; if (m.targets) S.targets = m.targets;
+        S.ctxMode = m.ctxMode || "project"; S.ctxScope = m.ctxScope || "";
         if (S.chat.id !== lastChatId) { localMsgs = []; lastChatId = S.chat.id; }
         if (m.busy) {
           streaming = { text: m.partial || "", thinking: m.thinking || "", provider: S.provider, model: S.model };
@@ -1085,6 +1121,9 @@
   $("#send").addEventListener("click", send);
   $("#input").addEventListener("input", autosize);
   $("#input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+  $("#ctxmode").addEventListener("change", (e) => { S.ctxMode = e.target.value; renderScopeBar(providerById(S.provider)); post({ op: "pref", ctxMode: S.ctxMode }); });
+  $("#ctxscope").addEventListener("change", (e) => post({ op: "pref", ctxScope: e.target.value }));
+  $("#ctxscope").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); e.target.blur(); } });
   $("#provider").addEventListener("change", (e) => { S.provider = e.target.value; S.model = ""; post({ op: "pref", provider: S.provider }); });
   // ---- model picker: a searchable list plus "use this id" for anything not listed ----
   let modelActive = 0;

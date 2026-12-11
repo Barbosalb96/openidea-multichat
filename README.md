@@ -88,6 +88,14 @@ Com o provedor do site, o plugin também envia ao Gemini o **contexto do projeto
 
 Enquanto a resposta é preparada, o painel mostra as etapas: *🔍 Mapeando estrutura do projeto...*, *📂 Buscando e lendo arquivos relevantes: …*, *✅ Contexto pronto: N arquivos selecionados (~X chars). Enviando para o Gemini...*. Quando o Gemini pede um arquivo, aparece *🔍 Gemini solicitou leitura de: caminho...*; quando você aplica uma alteração, aparece *✏️ Alterado: caminho*.
 
+**Você controla quanto do projeto vai.** Com o provedor do site selecionado, aparece uma barra acima da caixa de mensagem com um seletor de três modos (a escolha fica salva):
+
+- **Projeto** (padrão): tudo o que está descrito acima. Ao lado do seletor há o campo **pasta de trabalho**: com `src/Models`, o mapa mostra só essa pasta, os arquivos escolhidos por trace ou por palavra vêm só dela, e o Gemini só consegue ler e propor alterações dentro dela. Vazio é o projeto todo. Uma pasta inválida (`..`, caminho absoluto, `vendor/`) é recusada com um aviso, e nunca vira "projeto todo".
+- **Só anexos e @**: sem mapa, sem escolha automática de arquivos. Vai apenas o que você anexa ou cita com `@arquivo`. O Gemini não consegue pedir outros arquivos (cada `read_file` volta recusado com o motivo), mas pode propor alterações nos que recebeu, que continuam dependendo do seu *Aplicar*.
+- **Sem projeto**: só a pergunta e os anexos, como num chat comum. O modo agente fica desligado, e a resposta é mostrada como veio.
+
+Um arquivo citado com `@` vale em qualquer modo e ignora a pasta de trabalho, porque é uma escolha sua. Mudar o modo ou a pasta no meio de uma conversa funciona: o mapa é reenviado se mudou, e arquivos que o Gemini já recebeu não são repetidos.
+
 **O que o Gemini pode pedir, em XML dentro da resposta:**
 
 - `read_file`: ler um arquivo que está no mapa e ainda não foi enviado. O plugin lê, devolve o conteúdo em `<tool_result>` na mesma conversa e o Gemini continua a resposta. São no máximo 5 rodadas por pergunta.
