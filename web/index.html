@@ -94,6 +94,12 @@
   .bubble blockquote { margin: 0 0 8px; padding-left: 10px; border-left: 3px solid var(--border); color: var(--muted); }
   .bubble code { font-family: var(--mono); font-size: .92em; background: var(--hover); padding: 1px 4px; border-radius: 4px; }
   .pre { margin: 0 0 8px; background: var(--code); border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
+  .proposals { margin: 8px 0 14px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--code); font-size: 13px; }
+  .proposals .ptitle { font-weight: 600; margin-bottom: 6px; }
+  .proposals .pnote { opacity: 0.8; padding: 2px 0; }
+  .proposals .pitem { display: flex; align-items: center; gap: 8px; padding: 4px 0; flex-wrap: wrap; }
+  .proposals .ppath { font-family: ui-monospace, Menlo, monospace; }
+  .proposals .pstat { opacity: 0.7; margin-right: auto; }
   .phead { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 8px; cursor: pointer; user-select: none; }
   .phead:hover { background: var(--hover); }
   .phead .tog { width: 10px; color: var(--muted); font-size: 10px; }
@@ -534,6 +540,28 @@
     return wrap;
   }
 
+  // ---------- changes proposed by the agent: nothing is written until Aplicar ----------
+  let proposalItems = [];
+  function renderProposals(m) {
+    proposalItems = m.items || [];
+    const notes = m.notes || [];
+    document.querySelectorAll(".proposals").forEach((el) => el.remove());
+    if (!proposalItems.length && !notes.length) return;
+    const box = document.createElement("div");
+    box.className = "proposals";
+    const title = proposalItems.length ? "Alterações propostas. Nada foi gravado ainda." : "Avisos do agente";
+    box.innerHTML =
+      `<div class="ptitle">${esc(title)}</div>` +
+      notes.map((n) => `<div class="pnote">${esc(n)}</div>`).join("") +
+      proposalItems.map((it) =>
+        `<div class="pitem"><span class="ppath">${esc(it.path)}</span>` +
+        `<span class="pstat">${it.created ? "novo" : "alterado"} · +${it.added} −${it.removed}</span>` +
+        `<button data-pdiff="${it.index}">Diff</button><button class="apply" data-papply="${it.index}">Aplicar</button></div>`
+      ).join("");
+    $("#messages").appendChild(box);
+    scrollDown(true);
+  }
+
   function renderMessages() {
     const box = $("#messages");
     box.textContent = "";
@@ -778,6 +806,7 @@
     }
     const secs = st.started ? Math.max(0, Math.round((Date.now() - st.started) / 1000)) : 0;
     let label;
+    if (st.contextText && !st.text) return st.contextText;
     if (st.bridgePhase && !st.text) {
       const key = { queued: "bpQueued", picked: "bpPicked", abrindo: "bpOpening", digitando: "bpTyping", enviando: "bpSending", aguardando: "bpWaiting", escrevendo: "phWriting" }[st.bridgePhase];
       if (key) return secs >= 2 ? `${t(key)} ${secs}s` : t(key);
@@ -849,6 +878,17 @@
         if (streaming) { streaming.model = m.to; streaming.phase = "connecting"; }
         toast(L === "pt" ? `${m.from} está ocupado; respondendo com ${m.to}` : `${m.from} is busy; answering with ${m.to}`);
         renderMessages(); updateActivity();
+        break;
+      case "context-status":
+        if (streaming) { streaming.contextText = m.text; updateActivity(); }
+        break;
+      case "proposals": renderProposals(m); break;
+      case "agent-result":
+        if (m.ok) {
+          toast(`✏️ Alterado: ${m.path}`);
+          const done = document.querySelector(`[data-papply="${m.index}"]`);
+          if (done) { done.textContent = "Aplicado"; done.disabled = true; }
+        } else toast(m.message, "error");
         break;
       case "phase":
         if (streaming) { streaming.bridgePhase = m.phase; }
@@ -1148,6 +1188,13 @@
       const file = part.getAttribute("data-file") || "";
       lastApplyCode = code; lastApplyFile = file;
       post({ op: "apply", mode: "part", code, file });
+      return;
+    }
+    const pa = e.target.closest("[data-papply]"), pd = e.target.closest("[data-pdiff]");
+    if (pa) { post({ op: "agent-apply", index: Number(pa.getAttribute("data-papply")) }); return; }
+    if (pd) {
+      const it = proposalItems.find((x) => x.index === Number(pd.getAttribute("data-pdiff")));
+      if (it) post({ op: "open-diff", left: it.old, right: it.new, leftLabel: L === "pt" ? "Atual" : "Current", rightLabel: L === "pt" ? "Proposto" : "Proposed", title: it.path, fileName: it.path });
       return;
     }
     const ap = e.target.closest("[data-apply]"), df = e.target.closest("[data-diff]");

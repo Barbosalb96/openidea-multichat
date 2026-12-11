@@ -1101,11 +1101,37 @@ pub fn looks_like_command(lang: &str, body: &str) -> bool {
 
 /// Can this block be the contents of `name`? A command block never is, unless the file itself is a shell script.
 pub fn block_fits_file(lang: &str, name: &str, body: &str) -> bool {
+    if hard_misfit(name, body).is_some() {
+        return false;
+    }
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     if matches!(ext.as_str(), "sh" | "bash" | "zsh") {
         return true;
     }
     !looks_like_command(lang, body)
+}
+
+/// Files that tools read as JSON: anything that is not JSON would break the project that uses them.
+const STRICT_JSON_FILES: [&str; 4] = ["composer.json", "package.json", "composer.lock", "package-lock.json"];
+
+/// Is this a drawing of a directory tree (`├── src/`), the way an answer explains a layout?
+pub fn looks_like_tree(body: &str) -> bool {
+    body.lines().filter(|l| l.contains("├──") || l.contains("└──")).count() >= 2
+}
+
+/// Why this block can never be the contents of `name`, whatever the user confirms; `None` when it may be. Unlike
+/// `block_fits_file`, which only asks, this is a refusal: a layout drawing written into `composer.json` does harm.
+pub fn hard_misfit(name: &str, body: &str) -> Option<String> {
+    let file = name.rsplit('/').next().unwrap_or(name).to_ascii_lowercase();
+    let ext = file.rsplit('.').next().unwrap_or("");
+    let is_text_doc = matches!(ext, "md" | "markdown" | "txt" | "text" | "rst");
+    if looks_like_tree(body) && !is_text_doc {
+        return Some(format!("This block is a drawing of a directory tree, not the contents of {name}. Nothing was written."));
+    }
+    if STRICT_JSON_FILES.contains(&file.as_str()) && serde_json::from_str::<serde_json::Value>(body).is_err() {
+        return Some(format!("{name} has to be valid JSON and this block is not. Nothing was written."));
+    }
+    None
 }
 
 /// Files an answer proposes to create: code blocks whose preceding lines name a file that was not attached.
@@ -1167,6 +1193,35 @@ pub fn title_from(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TREE: &str = "├── composer.json\n├── public/\n│   └── index.php\n└── src/\n    └── Views/";
+
+    #[test]
+    fn a_directory_tree_is_never_the_content_of_a_source_file() {
+        assert!(looks_like_tree(TREE));
+        for name in ["composer.json", "src/Core/Router.php", "package.json", "main.rs"] {
+            assert!(hard_misfit(name, TREE).is_some(), "{name} must refuse a tree");
+            assert!(!block_fits_file("", name, TREE));
+        }
+        // Documentation may hold a tree.
+        assert!(hard_misfit("README.md", TREE).is_none());
+        assert!(hard_misfit("docs/layout.txt", TREE).is_none());
+    }
+
+    #[test]
+    fn manifests_must_stay_valid_json() {
+        assert!(hard_misfit("composer.json", "{\"name\": \"a/b\", \"require\": {}}").is_none());
+        assert!(hard_misfit("vendor/x/composer.json", "not json at all").is_some());
+        assert!(hard_misfit("package.json", "{\"a\": ").is_some());
+        // Other JSON files may be JSONC (comments in tsconfig.json): only the manifests are strict.
+        assert!(hard_misfit("tsconfig.json", "{ // comment\n \"a\": 1 }").is_none());
+    }
+
+    #[test]
+    fn ordinary_code_is_not_refused() {
+        assert!(hard_misfit("src/Models/User.php", "<?php\nclass User {}\n").is_none());
+        assert!(block_fits_file("php", "src/Models/User.php", "<?php\nclass User {}\n"));
+    }
 
     fn provider(id: &str) -> Provider {
         builtin().into_iter().find(|p| p.id == id).unwrap()

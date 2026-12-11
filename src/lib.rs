@@ -9,6 +9,8 @@
 //!
 //! There is no agent loop: it does not edit files or run commands.
 
+mod agent;
+mod context;
 mod providers;
 
 use std::cell::Cell;
@@ -20,6 +22,10 @@ use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
 use openidea_plugin::{Error, Event, HttpRequest, Invocation, LogLevel, Plugin, Range, TextEdit, register_plugin, text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use agent::AGENT_SYSTEM_PROMPT;
+use context::{Candidate, MAX_CONTEXT_CHARS, MAX_FILE_BYTES};
+use openidea_plugin::Project;
 
 use providers::{
     CUSTOM_SLOTS, GOOGLE_TOKEN_URL, Protocol, Provider, Tokens, Turn, Usage, auth_headers, build_chat, builtin,
@@ -380,6 +386,40 @@ fn ensure_google_token() -> Result<(), String> {
 // The bridge to the Chrome extension (a local relay at 127.0.0.1)
 
 /// One call to the relay. `Err` carries something to show the user.
+/// The project's files as root-relative paths, without the ignored folders. Sorted.
+fn project_paths(project: &Project) -> Vec<String> {
+    let root = project.root().unwrap_or_default();
+    let base = format!("{}/", root.trim_end_matches('/'));
+    let mut out = Vec::new();
+    for path in project.find_files("**/*", 5000).unwrap_or_default() {
+        let rel = match path.strip_prefix(&base) {
+            Some(rel) => rel.to_string(),
+            None => path.clone(),
+        };
+        if rel.is_empty() || rel.starts_with('/') || context::is_ignored(&rel) {
+            continue;
+        }
+        out.push(rel);
+    }
+    out.sort();
+    out
+}
+
+fn action_path(action: &agent::Action) -> &str {
+    match action {
+        agent::Action::Read { path } | agent::Action::Write { path, .. } | agent::Action::Patch { path, .. } => path.as_str(),
+    }
+}
+
+/// The file's text as it is now (unsaved editor text included), or `None` when it does not exist.
+fn current_text(project: &Project, path: &str) -> Result<Option<String>, String> {
+    match project.exists(path) {
+        Ok(false) => Ok(None),
+        Ok(true) => project.read_file(path).map(Some).map_err(|e| format!("não consegui ler {path}: {e}")),
+        Err(e) => Err(format!("não consegui verificar {path}: {e}")),
+    }
+}
+
 fn bridge_request(method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
     let url = format!("{}{path}", providers::BRIDGE_URL);
     let mut request = match &body {
@@ -465,6 +505,24 @@ struct PendingRetry {
     at: u64,
 }
 
+/// The agent state of the Gemini site conversation: the read rounds of the current question, what the website has
+/// already been sent, and the changes waiting for the user.
+#[derive(Default)]
+struct AgentRun {
+    round: usize,
+    /// The text of the rounds before the current one, kept so the final answer shows all of it.
+    transcript: String,
+    memory: context::ContextMemory,
+    proposals: Vec<agent::Change>,
+    applied: Vec<usize>,
+}
+
+/// What the workspace contributes to one question.
+struct Gathered {
+    tree: Option<String>,
+    budget: context::Budget,
+}
+
 #[derive(Default)]
 pub struct Chat {
     pending_retry: Option<PendingRetry>,
@@ -474,6 +532,7 @@ pub struct Chat {
     conversation: Conversation,
     prefs: Prefs,
     loaded: bool,
+    agent: AgentRun,
 }
 
 impl Chat {
@@ -618,7 +677,7 @@ impl Chat {
         turns
     }
 
-    fn start_send(&mut self, msg: &Value, attempt: usize) -> Result<(), Error> {
+    fn start_send(&mut self, msg: &Value, attempt: usize, ctx: Option<&Invocation>) -> Result<(), Error> {
         if attempt == 0 && (self.stream.is_some() || self.starting) {
             self.post_error("Wait for the current answer or press Stop.");
             return Ok(());
@@ -642,7 +701,7 @@ impl Chat {
             return Ok(());
         }
         if !provider.bridge_url.is_empty() {
-            return self.start_bridge(&provider, text, files, allow_edit);
+            return self.start_bridge(&provider, text, files, ctx);
         }
         let model = msg["_model"].as_str().map(str::to_string).unwrap_or_else(|| self.prefs.model.clone());
         if model.trim().is_empty() {
@@ -796,7 +855,7 @@ impl Chat {
         provider: &Provider,
         text: String,
         files: Vec<Attachment>,
-        allow_edit: bool,
+        ctx: Option<&Invocation>,
     ) -> Result<(), Error> {
         let fail = |this: &mut Self, message: String| {
             host::log(LogLevel::Warn, &format!("multichat: bridge: {message}"));
@@ -821,9 +880,13 @@ impl Chat {
             return Ok(());
         }
 
-        let prompt = web_prompt(&text, &files, allow_edit);
         let attached = files_label(&files);
         let new_chat = !self.conversation.opened.contains(&provider.id);
+        self.agent.round = 0;
+        self.agent.proposals.clear();
+        self.agent.applied.clear();
+        self.agent.transcript.clear();
+        let prompt = self.bridge_prompt(&text, &files, new_chat, ctx);
         let id = match bridge_request("POST", "/ask", Some(json!({ "conv": self.conversation.id, "text": prompt, "newChat": new_chat }))) {
             Ok(v) => v["id"].as_str().unwrap_or("").to_string(),
             Err(message) => {
@@ -862,8 +925,241 @@ impl Chat {
         Ok(())
     }
 
+    /// Shows a line about the context being prepared, under the streaming answer.
+    fn status(&self, text: impl Into<String>) {
+        self.post(json!({ "op": "context-status", "text": text.into() }));
+    }
+
+    /// The text sent to the Chrome extension. On a new Gemini conversation the agent rules come first and the whole
+    /// project map is sent; afterwards only the map (if it changed) and the files that are new or changed.
+    fn bridge_prompt(&mut self, question: &str, files: &[Attachment], new_chat: bool, ctx: Option<&Invocation>) -> String {
+        let gathered = self.gather_context(question, files, ctx);
+        if new_chat {
+            self.agent.memory.reset();
+        }
+        let tree_text = gathered.tree.unwrap_or_default();
+        let (tree, changed) = self.agent.memory.delta(&tree_text, &gathered.budget.files);
+        let tree = tree.filter(|t| !t.is_empty());
+        let sent: usize = changed.iter().map(|f| f.content.chars().count()).sum();
+        if ctx.is_some() {
+            self.status(format!("✅ Contexto pronto: {} arquivos selecionados (~{sent} chars). Enviando para o Gemini...", changed.len()));
+        }
+        let request = web_prompt(question, &[], false);
+        let body = context::format_agent_prompt(tree.as_deref(), &changed, &gathered.budget.dropped, &request);
+        if new_chat {
+            format!("{AGENT_SYSTEM_PROMPT}\n\n{body}")
+        } else {
+            format!("{}\n{body}", agent::AGENT_REMINDER)
+        }
+    }
+
+    /// What the question brings from the workspace: the attached text, the files it names or that match its words, and
+    /// the project map. Without a project open there is only the attached text.
+    fn gather_context(&self, question: &str, files: &[Attachment], ctx: Option<&Invocation>) -> Gathered {
+        let mut candidates: Vec<Candidate> = files
+            .iter()
+            .map(|f| Candidate { path: f.name.clone(), content: f.text.clone(), priority: 0, lines: None })
+            .collect();
+        let Some(project) = ctx.and_then(|c| c.project()) else {
+            if ctx.is_some() {
+                self.status("Abra um projeto no OpenIDEA para o Gemini ver a estrutura dele.");
+            }
+            return Gathered { tree: None, budget: context::fit_budget(candidates, MAX_CONTEXT_CHARS) };
+        };
+
+        self.status("🔍 Mapeando estrutura do projeto...");
+        let all = project_paths(&project);
+        let tree = (!all.is_empty()).then(|| context::build_project_tree(&all, context::MAX_TREE_DEPTH));
+
+        let mentions = context::parse_mentions(question);
+        let (mentioned, unresolved) = context::resolve_mentions(&mentions, &all);
+        if !unresolved.is_empty() {
+            self.status(format!("⚠ Não encontrei no projeto: {}", unresolved.join(", ")));
+        }
+        let mut wanted: Vec<(String, u8)> = mentioned.into_iter().map(|p| (p, 1)).collect();
+        for path in context::relevant_paths(question, &all, 5) {
+            if !wanted.iter().any(|(w, _)| *w == path) {
+                wanted.push((path, 2));
+            }
+        }
+        if !wanted.is_empty() {
+            let names: Vec<&str> = wanted.iter().map(|(p, _)| p.as_str()).collect();
+            self.status(format!("📂 Buscando e lendo arquivos relevantes: {}...", names.join(", ")));
+        }
+        for (path, priority) in wanted.into_iter().take(40) {
+            if candidates.iter().any(|c| c.path == path) {
+                continue;
+            }
+            if let Ok(content) = project.read_file(&path) {
+                if content.len() <= MAX_FILE_BYTES {
+                    candidates.push(Candidate { path, content, priority, lines: None });
+                }
+            }
+        }
+        Gathered { tree, budget: context::fit_budget(candidates, MAX_CONTEXT_CHARS) }
+    }
+
+    /// Runs when the extension reports the answer complete. If the answer asked to read files, they are read and sent
+    /// back in the same conversation; otherwise the answer is shown, and any changes it asked for are proposed.
+    fn after_bridge_answer(&mut self, mut active: ActiveStream, ctx: Option<&Invocation>) {
+        let parsed = agent::parse_actions(&active.text);
+        let step = agent::next_step(&parsed, self.agent.round);
+        if let (agent::Step::Read(paths), Some(ctx)) = (&step, ctx) {
+            if let Some(project) = ctx.project() {
+                let results = self.read_for_agent(paths, &project);
+                let body = agent::tool_result(&results);
+                match self.send_follow_up(&body) {
+                    Ok(id) => {
+                        self.agent.round += 1;
+                        for path in paths {
+                            self.status(format!("🔍 Gemini solicitou leitura de: {path}..."));
+                        }
+                        // What this round said stays in the bubble and in the saved answer; the next round's text follows it.
+                        self.agent.transcript.push_str(&parsed.visible);
+                        self.agent.transcript.push_str("\n\n");
+                        self.stream = Some(ActiveStream {
+                            bridge_job: Some(id),
+                            provider_id: active.provider_id.clone(),
+                            model: "site".into(),
+                            ..ActiveStream::default()
+                        });
+                        self.post(json!({ "op": "busy", "value": true }));
+                        return;
+                    }
+                    Err(message) => self.post_error(message),
+                }
+            }
+        }
+
+        self.agent.round = 0;
+        let step = match step {
+            agent::Step::Read(_) => agent::Step::Finished,
+            other => other,
+        };
+        // The whole answer: every round's text, then this one's, with the actions shown in place.
+        active.text = format!("{}{}", std::mem::take(&mut self.agent.transcript), parsed.visible);
+        let changes = match &step {
+            agent::Step::Propose(actions) => self.plan_changes(actions, ctx),
+            _ => Vec::new(),
+        };
+        self.finish_stream(active);
+        if !changes.is_empty() || !parsed.errors.is_empty() {
+            self.post_proposals(&changes, &parsed.errors);
+        }
+    }
+
+    /// Reads the files an answer asked for, checking each path first. A failure is reported to the model in the result.
+    fn read_for_agent(&self, paths: &[String], project: &Project) -> Vec<(String, Result<String, String>)> {
+        paths
+            .iter()
+            .map(|raw| {
+                let path = match agent::validate_path(raw) {
+                    Ok(path) => path,
+                    Err(message) => return (raw.clone(), Err(message)),
+                };
+                if context::is_ignored(&path) {
+                    return (path, Err("essa pasta é ignorada pelo plugin".into()));
+                }
+                let result = project.stat(&path).map_err(|e| e.to_string()).and_then(|stat| {
+                    if stat.size > MAX_FILE_BYTES as u64 {
+                        Err("arquivo grande demais para ser lido".into())
+                    } else {
+                        project.read_file(&path).map_err(|e| e.to_string())
+                    }
+                });
+                (path, result)
+            })
+            .collect()
+    }
+
+    /// Sends the files back to the same Gemini conversation. Returns the job id to follow.
+    fn send_follow_up(&self, body: &str) -> Result<String, String> {
+        let response = bridge_request("POST", "/ask", Some(json!({ "conv": self.conversation.id, "text": body, "newChat": false })))?;
+        match response["id"].as_str().filter(|id| !id.is_empty()) {
+            Some(id) => Ok(id.to_string()),
+            None => Err("O relay não aceitou a continuação da resposta.".into()),
+        }
+    }
+
+    /// Works out each change against the file as it is now. Nothing is written here.
+    fn plan_changes(&self, actions: &[agent::Action], ctx: Option<&Invocation>) -> Vec<Result<agent::Change, String>> {
+        let project = ctx.and_then(|c| c.project());
+        actions
+            .iter()
+            .map(|action| {
+                let path = action_path(action);
+                if context::is_ignored(path) {
+                    return Err(format!("{path} fica em uma pasta que o plugin ignora; não altero esse arquivo."));
+                }
+                let Some(project) = project.as_ref() else {
+                    return Err("Abra um projeto no OpenIDEA para aplicar alterações.".to_string());
+                };
+                current_text(project, path).and_then(|current| agent::plan_change(action, current.as_deref()))
+            })
+            .collect()
+    }
+
+    /// Shows the changes waiting for the user, after the answer, with Diff and Apply for each one.
+    fn post_proposals(&mut self, changes: &[Result<agent::Change, String>], errors: &[String]) {
+        let mut items = Vec::new();
+        let mut notes: Vec<String> = errors.to_vec();
+        self.agent.proposals.clear();
+        self.agent.applied.clear();
+        for planned in changes {
+            match planned {
+                Ok(change) => {
+                    items.push(json!({
+                        "index": self.agent.proposals.len(),
+                        "path": change.path,
+                        "created": change.created,
+                        "added": change.added,
+                        "removed": change.removed,
+                        "old": change.old,
+                        "new": change.new,
+                    }));
+                    self.agent.proposals.push(change.clone());
+                }
+                Err(message) => notes.push(message.clone()),
+            }
+        }
+        self.post(json!({ "op": "proposals", "items": items, "notes": notes }));
+    }
+
+    /// Applies one proposed change, if the file is still what the proposal was made from.
+    fn agent_apply(&mut self, index: usize, ctx: &Invocation) {
+        let refuse = |this: &Self, message: String| this.post(json!({ "op": "agent-result", "ok": false, "message": message }));
+        if self.agent.applied.contains(&index) {
+            return refuse(self, "Essa alteração já foi aplicada.".into());
+        }
+        let Some(change) = self.agent.proposals.get(index).cloned() else {
+            return refuse(self, "Essa proposta não existe mais. Peça a alteração de novo.".into());
+        };
+        let Some(project) = ctx.project() else {
+            return refuse(self, "Abra um projeto no OpenIDEA para aplicar.".into());
+        };
+        match current_text(&project, &change.path) {
+            Ok(now) => {
+                let unchanged = if change.created { now.is_none() } else { now.as_deref() == Some(change.old.as_str()) };
+                if !unchanged {
+                    return refuse(self, format!("{} mudou desde a proposta. Peça a alteração de novo.", change.path));
+                }
+            }
+            Err(message) => return refuse(self, message),
+        }
+        match project.write_file(&change.path, &change.new) {
+            Ok(()) => {
+                let _ = host::open_editor(&change.path, None);
+                host::log(LogLevel::Info, &format!("multichat: applied agent change to {}", change.path));
+                self.agent.applied.push(index);
+                self.post(json!({ "op": "agent-result", "ok": true, "index": index, "path": change.path }));
+            }
+            Err(Error::Denied(_)) => refuse(self, "Permita \"project.write\" para o Multi Chat em Settings › Plugins › Permissions.".into()),
+            Err(error) => refuse(self, format!("Não consegui gravar {}: {error}", change.path)),
+        }
+    }
+
     /// Read what the extension has collected so far (at most four times a second) and pass it to the page.
-    fn poll_bridge(&mut self, mut active: ActiveStream) {
+    fn poll_bridge(&mut self, mut active: ActiveStream, ctx: Option<&Invocation>) {
         let now = now_ms();
         if now.saturating_sub(active.last_poll) < 250 {
             self.stream = Some(active);
@@ -907,7 +1203,7 @@ impl Chat {
                     return self.finish_stream(active);
                 }
                 if v["done"].as_bool() == Some(true) {
-                    return self.finish_stream(active);
+                    return self.after_bridge_answer(active, ctx);
                 }
             }
             Err(message) => {
@@ -923,12 +1219,12 @@ impl Chat {
         self.post(json!({ "op": "busy", "value": true }));
     }
 
-    fn poll_stream(&mut self) {
+    fn poll_stream(&mut self, ctx: Option<&Invocation>) {
         if self.stream.is_none() {
             if let Some(retry) = self.pending_retry.clone() {
                 if now_ms() >= retry.at {
                     self.pending_retry = None;
-                    let _ = self.start_send(&retry.msg, retry.attempt);
+                    let _ = self.start_send(&retry.msg, retry.attempt, ctx);
                 }
                 return;
             }
@@ -943,7 +1239,7 @@ impl Chat {
         };
 
         if active.bridge_job.is_some() {
-            return self.poll_bridge(active);
+            return self.poll_bridge(active, ctx);
         }
 
         let mut updates: Vec<Value> = Vec::new();
@@ -1026,6 +1322,8 @@ impl Chat {
 
     fn stop_stream(&mut self) {
         self.pending_retry = None;
+        self.agent.round = 0;
+        self.agent.transcript.clear();
         if let Some(mut active) = self.stream.take() {
             active.stopped = true;
             if let Some(id) = &active.bridge_job {
@@ -1040,12 +1338,14 @@ impl Chat {
 
     fn new_chat(&mut self) {
         self.stop_stream();
+        self.agent = AgentRun::default();
         self.new_conversation();
         self.send_state();
     }
 
     fn open_chat(&mut self, id: &str) {
         self.stop_stream();
+        self.agent = AgentRun::default();
         if let Some(conversation) = load_chat(id) {
             self.conversation = conversation;
             let _ = host::storage::set(CURRENT_KEY, id);
@@ -1421,6 +1721,12 @@ impl Chat {
         };
         let target = self.targets[index].clone();
         let file_name = name_of(&target);
+        // A drawing of a directory tree, or text that is not JSON, never becomes composer.json: not even if forced.
+        if !has_patch_markers(code) {
+            if let Some(reason) = providers::hard_misfit(&file_name, code) {
+                return Applied::Failed(reason);
+            }
+        }
 
         // Edit the file where it is: the active editor when it is that file, otherwise the open document of that name
         // (opening it first if needed). The IDE wants such background paths relative to the project.
@@ -1560,6 +1866,10 @@ impl Chat {
         if code.len() > 1024 * 1024 {
             return Created::Failed(format!("{rel} is over 1 MB; not creating it."));
         }
+        // A refusal, not a question: confirming "create anyway" does not get past it.
+        if let Some(reason) = providers::hard_misfit(&rel, code) {
+            return Created::Failed(reason);
+        }
         match project.exists(&rel) {
             Ok(true) if !force => return Created::Exists(rel),
             Ok(_) => {}
@@ -1583,6 +1893,9 @@ impl Chat {
         let Some(project) = ctx.project() else {
             return self.post(json!({ "op": "create-result", "ok": false, "message": "Open a project first: new files are created inside it." }));
         };
+        if let Some(message) = providers::hard_misfit(file, code) {
+            return self.post(json!({ "op": "create-result", "ok": false, "message": message }));
+        }
         if !force && !block_fits_file("", file, code) {
             return self.post(json!({
                 "op": "create-result", "ok": false, "confirm": true, "path": file,
@@ -1680,8 +1993,9 @@ impl Chat {
         self.ensure_loaded();
         match msg["op"].as_str().unwrap_or("") {
             "hello" => self.send_state(),
-            "send" => return self.start_send(&msg, 0),
-            "poll" => self.poll_stream(),
+            "send" => return self.start_send(&msg, 0, Some(ctx)),
+            "poll" => self.poll_stream(Some(ctx)),
+            "agent-apply" => self.agent_apply(msg["index"].as_u64().unwrap_or(u64::MAX) as usize, ctx),
             "stop" => self.stop_stream(),
             "new" => self.new_chat(),
             "open" => self.open_chat(msg["id"].as_str().unwrap_or("")),

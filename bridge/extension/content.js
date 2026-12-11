@@ -158,6 +158,17 @@
         return '`' + n.textContent + '`';
       case 'BR':
         return '\n';
+      case 'ACTION': {
+        // O Gemini renderiza <action .../> fora de um bloco de código como elemento HTML desconhecido, e o texto dele some.
+        // Uma leitura não tem corpo, então dá para recriar a tag com segurança. (A tag <action ... /> não fecha em HTML: o
+        // que vem depois fica dentro dela, por isso o texto interno volta logo após.) Escrever e editar arquivos só é
+        // confiável dentro de um bloco de código, porque aqui os espaços do conteúdo seriam colapsados.
+        if (n.getAttribute('type') === 'read_file') {
+          const path = (n.getAttribute('path') || '').replace(/["<>]/g, '');
+          return `\n<action type="read_file" path="${path}" />\n` + inline(n);
+        }
+        return inline(n);
+      }
       case 'A': {
         const text = inline(n).trim();
         const href = n.getAttribute('href') || '';

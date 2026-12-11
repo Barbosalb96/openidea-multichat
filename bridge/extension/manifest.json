@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Multi Chat Bridge",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Lets the Multi Chat plugin in OpenIDEA ask your own Gemini conversation (gemini.google.com) and read the answer back. Works only on gemini.google.com and on a local relay at 127.0.0.1.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs4BpZfzbW9FIS61fyjNZUd+/s1/jGX1NQmV5ohmJK9DLS+V3uCn9WRw3OliOUn8rFG4I1yIHsAsF6tFlOfpe5LeUZssFUBX2EPt7LQdwGJzlFXN2AOkU58085Ft6EcR/y6jwCi0lY29NwlMp1HE6iCmDGYj0a/bt4pSHaMQky2k9wkSzDLXxA72kmTEIlf0yhd4CHOKsQ1CQ5TkCHQoichX9Ercj/CBN+ZBr9qBslfuRS7sYI8JpK/Ck/EsmJH5bejio6o+bStEg8YkYhGGwYR6if+QoirFBocDVhVZMEkqOSSUMhnqOBHj/CJGx5FlZoS0hrV9c+OHU9dPuqMy5twIDAQAB",
   "minimum_chrome_version": "116",

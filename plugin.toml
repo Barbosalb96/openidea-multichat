@@ -1,6 +1,6 @@
 id = "lucas.multichat"
 name = "Multi Chat"
-version = "0.3.12"
+version = "0.3.16"
 description = "One chat panel for any AI: Google Gemini, Anthropic Claude, OpenAI, OpenRouter, DeepSeek, Groq, Mistral, Ollama and your own OpenAI-compatible endpoints. Switch provider and model per message, attach the open file or selection, keep local history."
 authors = ["Lucas Barbosa"]
 license = "MIT"

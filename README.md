@@ -73,6 +73,41 @@ Para o que é editado pelo plugin valem as permissões `editor.read` e `editor.w
 - O plugin não lê cookies nem a sua senha. Veja a seção da ponte mais abaixo para a instalação.
 - Modo "site" sem extensão: o plugin abre o site, você copia a resposta e aperta **Trazer a resposta copiada** (⌘⌥V). O plugin reconhece a próxima resposta diferente que aparecer na área de transferência.
 
+### Modo agente (Gemini pelo site)
+
+Com o provedor do site, o plugin também envia ao Gemini o **contexto do projeto** e aceita que ele peça arquivos e proponha alterações.
+
+**O que vai junto com cada pergunta:**
+
+- **Mapa do projeto:** uma árvore compacta, de até 4 níveis, sem `.git`, `target`, `node_modules`, `.idea`, `.vscode`, `dist`, `build`, `__pycache__`, `vendor` e `.next`. O que o `.gitignore` já exclui não aparece (o próprio OpenIDEA não lista esses arquivos).
+- **Arquivos da pergunta:** o arquivo aberto ou a seleção que você anexou; os arquivos citados com `@caminho/do/arquivo` (ou `@pasta/`, até 20 arquivos); e até 5 arquivos cujo nome combina com as palavras da pergunta.
+- **Orçamento:** no máximo 50 mil caracteres de arquivos por pergunta (`MAX_CONTEXT_CHARS`). O que passa do limite é cortado com o aviso `[... truncado ...]`, começando pelos arquivos de menor prioridade, e os arquivos deixados de fora são listados na mensagem. Arquivos maiores que 200 KB não entram.
+- **Primeira mensagem de cada conversa:** as regras do agente e o mapa completo. Nas seguintes, só o mapa (se mudou) e os arquivos novos ou alterados, porque a conversa do Gemini já tem o resto.
+
+Enquanto a resposta é preparada, o painel mostra as etapas: *🔍 Mapeando estrutura do projeto...*, *📂 Buscando e lendo arquivos relevantes: …*, *✅ Contexto pronto: N arquivos selecionados (~X chars). Enviando para o Gemini...*. Quando o Gemini pede um arquivo, aparece *🔍 Gemini solicitou leitura de: caminho...*; quando você aplica uma alteração, aparece *✏️ Alterado: caminho*.
+
+**O que o Gemini pode pedir, em XML dentro da resposta:**
+
+- `read_file`: ler um arquivo que está no mapa e ainda não foi enviado. O plugin lê, devolve o conteúdo em `<tool_result>` na mesma conversa e o Gemini continua a resposta. São no máximo 5 rodadas por pergunta.
+- `write_file`: criar ou substituir um arquivo inteiro.
+- `patch_file`: trocar um trecho exato (`<search>`) por outro (`<replace>`). O trecho precisa aparecer **exatamente uma vez** no arquivo; se aparecer mais de uma vez ou não aparecer, a proposta é recusada com o motivo.
+
+**O que aparece no chat:** a resposta inteira, sem partes escondidas. Cada `write_file` aparece como o arquivo completo em um bloco de código, cada `patch_file` como as linhas removidas (`-`) e adicionadas (`+`), e cada `read_file` como uma linha *Leitura solicitada*. O texto das rodadas de leitura fica no mesmo chat, antes da continuação. A resposta é pedida para ficar no chat, e não no Canvas do Gemini.
+
+**Como as alterações chegam até você:** ao fim da resposta, aparece a lista *Alterações propostas. Nada foi gravado ainda.* Cada item mostra o caminho, se é novo ou alterado, e quantas linhas entram e saem. Os botões são:
+
+- **Diff:** abre o diff do IDE (atual × proposto).
+- **Aplicar:** grava o arquivo. Antes, o plugin confere se o arquivo continua igual ao que foi usado para a proposta; se mudou, recusa e pede para perguntar de novo.
+
+**Limites e segurança:**
+
+- Caminhos absolutos, `..`, `~`, caminhos com `\` ou `:` e qualquer coisa dentro de `.git` são recusados, tanto na leitura quanto na escrita. Arquivos em pastas ignoradas (como `node_modules`) não são lidos nem alterados.
+- O plugin só lê e grava dentro do projeto aberto (as permissões `project.read`, `project.write` e `editor.read`).
+- Uma ação malformada não derruba a resposta: ela é ignorada e o motivo aparece como aviso.
+- As propostas não sobrevivem a um reinício do plugin nem a uma troca de conversa.
+- Ainda não há "Aplicar todos" para o modo agente: cada alteração é aplicada separadamente.
+- Vale a ressalva da ponte: o Gemini segue o protocolo por instrução, não por uma API de funções. Ele pode não seguir o formato em algumas respostas; nesses casos a ação é reportada como aviso, não aplicada.
+
 ### Histórico de conversas
 
 - Cada conversa é salva localmente e aparece na lista lateral. Você pode abrir, renomear e apagar uma conversa.
@@ -88,7 +123,7 @@ Para o que é editado pelo plugin valem as permissões `editor.read` e `editor.w
 
 - Não executa comandos no terminal.
 - Não edita arquivos sem você clicar em **Aplicar** (ou ativar a criação automática de arquivos novos).
-- Não tem agente: cada pergunta é uma resposta, sem laço de ações.
+- Não grava arquivo sem você aprovar. No modo agente do Gemini pelo site, as alterações são só **propostas** até você clicar em *Aplicar*.
 - Não envia nada a um provedor que você não escolheu.
 
 ## Estrutura
