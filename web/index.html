@@ -588,11 +588,20 @@
     scrollDown(true);
   }
 
+  // While an answer streams, the agent's XML actions are not for reading: a short note stands in for them. When the
+  // answer is complete the plugin sends it again with each action shown properly (the file, or the diff).
+  function hideActions(text) {
+    const note = "\n\n_⏳ ação do agente…_\n\n";
+    return text
+      .replace(/`{3,}xml\s*<action(?=[\s>\/])[\s\S]*?(?:`{3,}|$)/g, note)
+      .replace(/<action(?=[\s>\/])[\s\S]*?(?:<\/action>|\/>|$)/g, note);
+  }
+
   function paintStream() {
     if (!streaming || !streaming.el) return;
     let html = "";
     if (streaming.thinking && !streaming.text) html += `<div class="think">${esc(streaming.thinking)}</div>`;
-    html += renderMarkdown(streaming.text || "", "stream") || (streaming.thinking ? "" : `<span class="waiting"><span class="dots"><i></i><i></i><i></i></span>${esc(activityLabel() || t("phConnecting", providerName(S.provider)))}</span>`);
+    html += renderMarkdown(hideActions(streaming.text || ""), "stream") || (streaming.thinking ? "" : `<span class="waiting"><span class="dots"><i></i><i></i><i></i></span>${esc(activityLabel() || t("phConnecting", providerName(S.provider)))}</span>`);
     streaming.el.innerHTML = html;
     if (streaming.text) streaming.el.lastElementChild && streaming.el.lastElementChild.classList.add("cursor");
   }

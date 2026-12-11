@@ -512,6 +512,8 @@ struct AgentRun {
     round: usize,
     /// The text of the rounds before the current one, kept so the final answer shows all of it.
     transcript: String,
+    /// The "write the action" correction was already sent for this question; it is never sent twice.
+    corrected: bool,
     memory: context::ContextMemory,
     proposals: Vec<agent::Change>,
     applied: Vec<usize>,
@@ -886,6 +888,7 @@ impl Chat {
         self.agent.proposals.clear();
         self.agent.applied.clear();
         self.agent.transcript.clear();
+        self.agent.corrected = false;
         let prompt = self.bridge_prompt(&text, &files, new_chat, ctx);
         let id = match bridge_request("POST", "/ask", Some(json!({ "conv": self.conversation.id, "text": prompt, "newChat": new_chat }))) {
             Ok(v) => v["id"].as_str().unwrap_or("").to_string(),
@@ -973,26 +976,43 @@ impl Chat {
 
         let mentions = context::parse_mentions(question);
         let (mentioned, unresolved) = context::resolve_mentions(&mentions, &all);
-        if !unresolved.is_empty() {
-            self.status(format!("⚠ Não encontrei no projeto: {}", unresolved.join(", ")));
+        for secret in mentions.iter().filter(|m| context::is_sensitive(m)) {
+            self.status(format!("⚠ {secret} pode ter senhas e não é enviado ao chat. Cole só o trecho que precisa."));
         }
-        let mut wanted: Vec<(String, u8)> = mentioned.into_iter().map(|p| (p, 1)).collect();
-        for path in context::relevant_paths(question, &all, 5) {
-            if !wanted.iter().any(|(w, _)| *w == path) {
-                wanted.push((path, 2));
+        let missing: Vec<&String> = unresolved.iter().filter(|m| !context::is_sensitive(m)).collect();
+        if !missing.is_empty() {
+            self.status(format!("⚠ Não encontrei no projeto: {}", missing.iter().map(|m| m.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+        let mut wanted: Vec<(String, u8, Option<usize>)> = mentioned.into_iter().map(|p| (p, 1, None)).collect();
+        // A pasted error names the files that matter, and the line: they come before any guess by word.
+        let traced = context::parse_trace_refs(question, &all);
+        for found in traced.iter().take(8) {
+            if !wanted.iter().any(|(w, _, _)| *w == found.path) {
+                wanted.push((found.path.clone(), 1, found.line));
+            }
+        }
+        if wanted.is_empty() {
+            // Nothing was named: guess by the words of the question.
+            for path in context::relevant_paths(question, &all, 5) {
+                wanted.push((path, 2, None));
             }
         }
         if !wanted.is_empty() {
-            let names: Vec<&str> = wanted.iter().map(|(p, _)| p.as_str()).collect();
+            let names: Vec<&str> = wanted.iter().map(|(p, _, _)| p.as_str()).collect();
             self.status(format!("📂 Buscando e lendo arquivos relevantes: {}...", names.join(", ")));
         }
-        for (path, priority) in wanted.into_iter().take(40) {
+        for (path, priority, line) in wanted.into_iter().take(40) {
             if candidates.iter().any(|c| c.path == path) {
                 continue;
             }
             if let Ok(content) = project.read_file(&path) {
                 if content.len() <= MAX_FILE_BYTES {
-                    candidates.push(Candidate { path, content, priority, lines: None });
+                    // A long file is cut to the lines around the error; a short one goes whole.
+                    let (content, lines) = match line.and_then(|l| context::window_around(&content, l)) {
+                        Some((window, range)) => (window, Some(range)),
+                        None => (content, None),
+                    };
+                    candidates.push(Candidate { path, content, priority, lines });
                 }
             }
         }
@@ -1003,16 +1023,45 @@ impl Chat {
     /// back in the same conversation; otherwise the answer is shown, and any changes it asked for are proposed.
     fn after_bridge_answer(&mut self, mut active: ActiveStream, ctx: Option<&Invocation>) {
         let parsed = agent::parse_actions(&active.text);
-        let step = agent::next_step(&parsed, self.agent.round);
-        if let (agent::Step::Read(paths), Some(ctx)) = (&step, ctx) {
-            if let Some(project) = ctx.project() {
-                let results = self.read_for_agent(paths, &project);
-                let body = agent::tool_result(&results);
+        let decision = agent::decide(&parsed, self.agent.round, self.agent.corrected);
+        host::log(
+            LogLevel::Info,
+            &format!(
+                "multichat: agent: round={} actions={} errors={} decision={}",
+                self.agent.round,
+                parsed.actions.len(),
+                parsed.errors.len(),
+                match &decision {
+                    agent::Decision::Read(_) => "read",
+                    agent::Decision::Correct => "correct",
+                    agent::Decision::Propose(_) => "propose",
+                    agent::Decision::Finish => "finish",
+                }
+            ),
+        );
+        if let Some(ctx) = ctx {
+            // A follow-up in the same conversation: the files the model asked for, or a request for the action it forgot.
+            let follow_up = match &decision {
+                agent::Decision::Read(paths) => ctx.project().map(|project| {
+                    let body = agent::tool_result(&self.read_for_agent(paths, &project));
+                    let lines: Vec<String> = paths.iter().map(|p| format!("🔍 Gemini solicitou leitura de: {p}...")).collect();
+                    (body, lines)
+                }),
+                agent::Decision::Correct => Some((
+                    agent::AGENT_CORRECTION.to_string(),
+                    vec!["↻ O Gemini disse que ia usar um arquivo, mas não escreveu a ação. Pedindo a ação de novo...".to_string()],
+                )),
+                _ => None,
+            };
+            if let Some((body, lines)) = follow_up {
                 match self.send_follow_up(&body) {
                     Ok(id) => {
                         self.agent.round += 1;
-                        for path in paths {
-                            self.status(format!("🔍 Gemini solicitou leitura de: {path}..."));
+                        if decision == agent::Decision::Correct {
+                            self.agent.corrected = true;
+                        }
+                        for line in lines {
+                            self.status(line);
                         }
                         // What this round said stays in the bubble and in the saved answer; the next round's text follows it.
                         self.agent.transcript.push_str(&parsed.visible);
@@ -1032,14 +1081,11 @@ impl Chat {
         }
 
         self.agent.round = 0;
-        let step = match step {
-            agent::Step::Read(_) => agent::Step::Finished,
-            other => other,
-        };
+        self.agent.corrected = false;
         // The whole answer: every round's text, then this one's, with the actions shown in place.
         active.text = format!("{}{}", std::mem::take(&mut self.agent.transcript), parsed.visible);
-        let changes = match &step {
-            agent::Step::Propose(actions) => self.plan_changes(actions, ctx),
+        let changes = match &decision {
+            agent::Decision::Propose(actions) => self.plan_changes(actions, ctx),
             _ => Vec::new(),
         };
         self.finish_stream(active);
@@ -1059,6 +1105,9 @@ impl Chat {
                 };
                 if context::is_ignored(&path) {
                     return (path, Err("essa pasta é ignorada pelo plugin".into()));
+                }
+                if context::is_sensitive(&path) {
+                    return (path, Err("arquivo que pode ter senhas: não é enviado ao chat".into()));
                 }
                 let result = project.stat(&path).map_err(|e| e.to_string()).and_then(|stat| {
                     if stat.size > MAX_FILE_BYTES as u64 {
@@ -1090,6 +1139,9 @@ impl Chat {
                 let path = action_path(action);
                 if context::is_ignored(path) {
                     return Err(format!("{path} fica em uma pasta que o plugin ignora; não altero esse arquivo."));
+                }
+                if context::is_sensitive(path) {
+                    return Err(format!("{path} pode ter senhas; não altero esse arquivo."));
                 }
                 let Some(project) = project.as_ref() else {
                     return Err("Abra um projeto no OpenIDEA para aplicar alterações.".to_string());
@@ -1324,6 +1376,7 @@ impl Chat {
         self.pending_retry = None;
         self.agent.round = 0;
         self.agent.transcript.clear();
+        self.agent.corrected = false;
         if let Some(mut active) = self.stream.take() {
             active.stopped = true;
             if let Some(id) = &active.bridge_job {

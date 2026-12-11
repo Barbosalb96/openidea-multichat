@@ -80,7 +80,9 @@ Com o provedor do site, o plugin também envia ao Gemini o **contexto do projeto
 **O que vai junto com cada pergunta:**
 
 - **Mapa do projeto:** uma árvore compacta, de até 4 níveis, sem `.git`, `target`, `node_modules`, `.idea`, `.vscode`, `dist`, `build`, `__pycache__`, `vendor` e `.next`. O que o `.gitignore` já exclui não aparece (o próprio OpenIDEA não lista esses arquivos).
-- **Arquivos da pergunta:** o arquivo aberto ou a seleção que você anexou; os arquivos citados com `@caminho/do/arquivo` (ou `@pasta/`, até 20 arquivos); e até 5 arquivos cujo nome combina com as palavras da pergunta.
+- **Arquivos da pergunta:** o arquivo aberto ou a seleção que você anexou; os arquivos citados com `@caminho/do/arquivo` (ou `@pasta/`, até 20 arquivos); e **os arquivos que um erro colado cita**. O plugin lê o stack trace (PHP, Python, JavaScript, Rust, Java e formatos parecidos), acha cada arquivo do projeto que aparece nele, na ordem do erro, e usa a linha indicada: um arquivo com mais de 300 linhas vai só com 60 linhas antes e depois do ponto do erro, marcado com `lines="a-b"`. Frames de `vendor/` e arquivos que não existem no projeto são ignorados.
+- **Palpite por palavras:** só quando nada foi citado (nem `@`, nem trace), o plugin escolhe até 5 arquivos cujo nome combina com as palavras da pergunta.
+- **Arquivos com segredos nunca vão:** `.env` e `.env.*` (menos `.example`, `.sample`, `.dist`), chaves (`.pem`, `.key`, `.p12`, `id_rsa`…), `.npmrc`, `.netrc`, `secrets.*`, `credentials*` e `service-account*.json` não entram no contexto, nem por `@`, nem por palavra, nem por trace, e o Gemini não consegue pedi-los com `read_file` nem alterá-los. O painel avisa quando você cita um deles.
 - **Orçamento:** no máximo 50 mil caracteres de arquivos por pergunta (`MAX_CONTEXT_CHARS`). O que passa do limite é cortado com o aviso `[... truncado ...]`, começando pelos arquivos de menor prioridade, e os arquivos deixados de fora são listados na mensagem. Arquivos maiores que 200 KB não entram.
 - **Primeira mensagem de cada conversa:** as regras do agente e o mapa completo. Nas seguintes, só o mapa (se mudou) e os arquivos novos ou alterados, porque a conversa do Gemini já tem o resto.
 
@@ -107,6 +109,9 @@ Enquanto a resposta é preparada, o painel mostra as etapas: *🔍 Mapeando estr
 - As propostas não sobrevivem a um reinício do plugin nem a uma troca de conversa.
 - Ainda não há "Aplicar todos" para o modo agente: cada alteração é aplicada separadamente.
 - Vale a ressalva da ponte: o Gemini segue o protocolo por instrução, não por uma API de funções. Ele pode não seguir o formato em algumas respostas; nesses casos a ação é reportada como aviso, não aplicada.
+- **Ação esquecida:** se o fim da resposta disser que o Gemini vai ler ou criar um arquivo (por exemplo, "vou ler o composer.json") e não houver nenhuma ação, o plugin pede a ação **uma vez**, na mesma conversa, e mostra *↻ Pedindo a ação de novo...*. Se o modelo continuar só em prosa, a resposta é mostrada como veio, sem repetir o pedido.
+- **Diagnóstico:** cada resposta do modo agente registra uma linha no log do OpenIDEA, como `multichat: agent: round=0 actions=1 errors=0 decision=read`. A decisão é `read`, `correct`, `propose` ou `finish`. Com `actions=0` e `decision=finish` numa resposta que prometia um arquivo, o modelo ignorou o formato.
+- Enquanto a resposta chega, as ações XML aparecem como *⏳ ação do agente…*; o conteúdo completo aparece quando ela termina.
 
 ### Histórico de conversas
 

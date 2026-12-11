@@ -413,6 +413,66 @@ pub fn next_step(parsed: &Parsed, round: usize) -> Step {
     }
 }
 
+/// Sent once when the model says it will read or change a file but writes no action. It names the exact fix.
+pub const AGENT_CORRECTION: &str = "Você disse que ia ler ou alterar arquivos, mas não escreveu a ação. \
+Escreva agora só a ação XML (read_file, write_file ou patch_file) dentro de um bloco de código ```xml, sem mais texto.";
+
+/// Does the end of this answer promise to read or change a file ("vou ler o composer.json")? Only the last 300
+/// characters count, because that is where the model stops when the action it meant to write was lost. A phrase alone
+/// is not enough: a file name or path has to be there too.
+pub fn promised_action(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let tail: String = chars[chars.len().saturating_sub(300)..].iter().collect();
+    let tail = tail.to_lowercase();
+    const PHRASES: [&str; 21] = [
+        "vou ler", "vou inspecionar", "vou verificar", "vou abrir", "vou analisar", "vou criar", "vou alterar", "vou editar",
+        "vou atualizar", "vou gerar", "preciso ler", "preciso inspecionar", "preciso verificar", "preciso abrir",
+        "primeiro ler", "i will read", "i'll read", "let me read", "let me inspect", "i need to read", "i need to inspect",
+    ];
+    PHRASES.iter().any(|p| tail.contains(p)) && has_path_token(&tail)
+}
+
+fn has_path_token(text: &str) -> bool {
+    text.split(|c: char| c.is_whitespace() || ",;:()`'\"".contains(c)).any(|word| {
+        let word = word.trim_end_matches('.');
+        if word.len() > 2 && word.contains('/') {
+            return true;
+        }
+        word.rsplit_once('.')
+            .is_some_and(|(stem, ext)| !stem.is_empty() && (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()))
+    })
+}
+
+/// What the plugin does with one finished answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// Read these files and send them back.
+    Read(Vec<String>),
+    /// The answer promised an action and wrote none: ask once for the action itself.
+    Correct,
+    /// Propose these changes to the user.
+    Propose(Vec<Action>),
+    /// The answer is final as it is.
+    Finish,
+}
+
+/// `next_step`, plus the one case it cannot see: a promise with no action. `corrected` says the correction was already
+/// sent for this question, so a model that keeps answering in prose is shown as it is, not asked again.
+pub fn decide(parsed: &Parsed, round: usize, corrected: bool) -> Decision {
+    match next_step(parsed, round) {
+        Step::Read(paths) => Decision::Read(paths),
+        Step::Propose(actions) => Decision::Propose(actions),
+        Step::Finished => {
+            let nothing_found = parsed.actions.is_empty() && parsed.errors.is_empty();
+            if nothing_found && !corrected && round < MAX_ROUNDS && promised_action(&parsed.visible) {
+                Decision::Correct
+            } else {
+                Decision::Finish
+            }
+        }
+    }
+}
+
 /// The message that carries the files back to the model.
 pub fn tool_result(results: &[(String, Result<String, String>)]) -> String {
     let mut out = String::from("<tool_result>\n");
@@ -486,6 +546,64 @@ mod tests {
     fn an_unclosed_fence_is_left_as_it_is() {
         let text = "```xml\n<action type=\"read_file\" path=\"a.rs\" />";
         assert_eq!(unwrap_action_fences(text), text);
+    }
+
+    // The answers Gemini really gave when the action was lost, taken from the chat.
+    const LOST_1: &str = "Para avaliar o estado atual do projeto, dependências e autoloading antes de propor a estrutura MVC, vou ler o composer.json.";
+    const LOST_2: &str = "Vou inspecionar composer.json e src/Models/User.php para alinhar o Query Builder à estrutura atual do projeto.";
+
+    #[test]
+    fn a_promise_to_read_a_file_is_noticed() {
+        assert!(promised_action(LOST_1));
+        assert!(promised_action(LOST_2));
+        assert!(promised_action("Let me read src/main.rs first."));
+    }
+
+    #[test]
+    fn ordinary_answers_are_not_promises() {
+        assert!(!promised_action("Pronto, criei a estrutura. Veja o código acima em src/Models/User.php."));
+        assert!(!promised_action("Vou criar uma abstração para você, é simples."));
+        assert!(!promised_action("O composer.json está correto e o autoload funciona."));
+        assert!(!promised_action(""));
+    }
+
+    #[test]
+    fn only_the_end_of_a_long_answer_counts() {
+        let long = format!("Vou ler o composer.json.{}", " texto qualquer.".repeat(40));
+        assert!(!promised_action(&long));
+    }
+
+    #[test]
+    fn a_lost_action_is_asked_for_once() {
+        let lost = parse_actions(LOST_2);
+        assert_eq!(decide(&lost, 0, false), Decision::Correct);
+        // Already corrected for this question: show the answer as it is, never loop.
+        assert_eq!(decide(&lost, 0, true), Decision::Finish);
+        // No rounds left.
+        assert_eq!(decide(&lost, MAX_ROUNDS, false), Decision::Finish);
+    }
+
+    #[test]
+    fn a_well_formed_answer_is_never_corrected() {
+        let read = parse_actions("Vou ler o composer.json.\n```xml\n<action type=\"read_file\" path=\"composer.json\" />\n```");
+        assert_eq!(decide(&read, 0, false), Decision::Read(vec!["composer.json".into()]));
+        let write = parse_actions("Vou criar o arquivo.\n```xml\n<action type=\"write_file\" path=\"a.php\"><?php</action>\n```");
+        assert!(matches!(decide(&write, 0, false), Decision::Propose(_)));
+        assert_eq!(decide(&parse_actions("Tudo certo."), 0, false), Decision::Finish);
+    }
+
+    #[test]
+    fn a_broken_action_is_reported_not_corrected() {
+        // The model did try: the error is shown, and asking again would not help.
+        let broken = parse_actions("Vou ler o composer.json. <action type=\"read_file\" path=\"../x\" />");
+        assert!(!broken.errors.is_empty());
+        assert_eq!(decide(&broken, 0, false), Decision::Finish);
+    }
+
+    #[test]
+    fn the_correction_names_the_fence_and_holds_no_action() {
+        assert!(AGENT_CORRECTION.contains("```xml"));
+        assert!(!AGENT_CORRECTION.contains("<action"));
     }
 
     #[test]

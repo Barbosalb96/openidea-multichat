@@ -42,6 +42,27 @@ pub fn is_binary(rel: &str) -> bool {
     }
 }
 
+const SAFE_ENV_SUFFIXES: [&str; 4] = [".example", ".sample", ".dist", ".template"];
+
+/// Files that usually hold passwords, tokens or private keys. They are never sent to a chat, never read for the model
+/// and never changed by it, even when the question names them.
+pub fn is_sensitive(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase();
+    let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    if name == ".env" {
+        return true;
+    }
+    if name.starts_with(".env.") {
+        return !SAFE_ENV_SUFFIXES.iter().any(|s| name.ends_with(s));
+    }
+    matches!(ext, "pem" | "key" | "p12" | "pfx" | "keystore" | "jks")
+        || name.starts_with("id_rsa")
+        || name.starts_with("id_ed25519")
+        || name.starts_with("id_ecdsa")
+        || matches!(name.as_str(), ".npmrc" | ".netrc" | ".pgpass" | ".htpasswd" | "secrets.json" | "secrets.yml" | "secrets.yaml" | "credentials" | "credentials.json")
+        || (name.starts_with("service-account") && ext == "json")
+}
+
 // ---------------------------------------------------------------------------
 // The project map
 
@@ -132,12 +153,12 @@ pub fn resolve_mentions(mentions: &[String], paths: &[String]) -> (Vec<String>, 
     for mention in mentions {
         let key = mention.trim_start_matches("./");
         let found: Vec<String> = if key.ends_with('/') {
-            paths.iter().filter(|p| p.starts_with(key) && !is_ignored(p) && !is_binary(p)).take(MAX_FOLDER_FILES).cloned().collect()
+            paths.iter().filter(|p| p.starts_with(key) && !is_ignored(p) && !is_binary(p) && !is_sensitive(p)).take(MAX_FOLDER_FILES).cloned().collect()
         } else if let Some(exact) = paths.iter().find(|p| p.as_str() == key) {
-            vec![exact.clone()]
+            vec![exact.clone()].into_iter().filter(|p| !is_sensitive(p)).collect()
         } else {
             let suffix = format!("/{key}");
-            let by_suffix: Vec<String> = paths.iter().filter(|p| p.ends_with(&suffix)).cloned().collect();
+            let by_suffix: Vec<String> = paths.iter().filter(|p| p.ends_with(&suffix) && !is_sensitive(p)).cloned().collect();
             if by_suffix.len() == 1 { by_suffix } else { Vec::new() }
         };
         if found.is_empty() {
@@ -166,7 +187,7 @@ pub fn relevant_paths(question: &str, paths: &[String], limit: usize) -> Vec<Str
     }
     let mut scored: Vec<(u32, &String)> = paths
         .iter()
-        .filter(|p| !is_ignored(p) && !is_binary(p))
+        .filter(|p| !is_ignored(p) && !is_binary(p) && !is_sensitive(p))
         .filter_map(|p| {
             let name = p.rsplit('/').next().unwrap_or(p).to_lowercase();
             let stem = name.rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or_else(|| name.clone());
@@ -183,6 +204,100 @@ pub fn relevant_paths(question: &str, paths: &[String], limit: usize) -> Vec<Str
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.len().cmp(&b.1.len())).then(a.1.cmp(b.1)));
     scored.into_iter().take(limit).map(|(_, p)| p.clone()).collect()
+}
+
+// ---------------------------------------------------------------------------
+// Files named by an error
+
+/// A place in a project file that an error message points to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TraceRef {
+    pub path: String,
+    pub line: Option<usize>,
+}
+
+/// The project files a pasted error or stack trace mentions, in the order they first appear, each with the first line
+/// given for it. Works for PHP (`file.php:33`, `file.php(33)`), Python (`File "x.py", line 12`), JS/Rust/Java
+/// (`file.js:10:5`) and anything else that writes a path followed by a line. Only real project files match, so
+/// `vendor/` frames and unknown paths are ignored.
+pub fn parse_trace_refs(text: &str, paths: &[String]) -> Vec<TraceRef> {
+    let mut basenames: BTreeMap<&str, usize> = BTreeMap::new();
+    for p in paths {
+        *basenames.entry(p.rsplit('/').next().unwrap_or(p)).or_default() += 1;
+    }
+    let mut hits: Vec<(usize, TraceRef)> = Vec::new();
+    for p in paths {
+        if is_ignored(p) || is_binary(p) || is_sensitive(p) {
+            continue;
+        }
+        let base = p.rsplit('/').next().unwrap_or(p);
+        if p.contains('/') {
+            find_refs(text, p, p, false, &mut hits);
+        }
+        // A bare name is only trusted when a line follows it and no other file shares the name.
+        if basenames.get(base) == Some(&1) {
+            find_refs(text, base, p, true, &mut hits);
+        }
+    }
+    hits.sort_by_key(|(at, _)| *at);
+    let mut out: Vec<TraceRef> = Vec::new();
+    for (_, found) in hits {
+        match out.iter_mut().find(|r| r.path == found.path) {
+            Some(existing) => {
+                if existing.line.is_none() {
+                    existing.line = found.line;
+                }
+            }
+            None => out.push(found),
+        }
+    }
+    out
+}
+
+fn find_refs(text: &str, needle: &str, path: &str, need_line: bool, hits: &mut Vec<(usize, TraceRef)>) {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut from = 0;
+    while let Some(offset) = text[from..].find(needle) {
+        let at = from + offset;
+        let end = at + needle.len();
+        from = end;
+        if text[..at].chars().next_back().is_some_and(is_word) || text[end..].chars().next().is_some_and(is_word) {
+            continue;
+        }
+        let line = line_after(&text[end..]);
+        if need_line && line.is_none() {
+            continue;
+        }
+        hits.push((at, TraceRef { path: path.to_string(), line }));
+    }
+}
+
+/// The line number written right after a file name: `:33`, `(33)` or `", line 33`.
+fn line_after(rest: &str) -> Option<usize> {
+    let digits_from = rest
+        .strip_prefix(':')
+        .or_else(|| rest.strip_prefix('('))
+        .or_else(|| rest.strip_prefix("\", line "))
+        .or_else(|| rest.strip_prefix("', line "))
+        .or_else(|| rest.strip_prefix(", line "))?;
+    let digits: String = digits_from.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok().filter(|n| *n > 0)
+}
+
+/// Files longer than this are cut to a window around the error line instead of being sent whole.
+pub const WINDOW_FILE_LINES: usize = 300;
+pub const WINDOW_RADIUS: usize = 60;
+
+/// The lines around `line` in a long file, with the first and last line sent (1-based). `None` when the file is short
+/// enough to send whole, or the line is not in it.
+pub fn window_around(content: &str, line: usize) -> Option<(String, (usize, usize))> {
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.len() <= WINDOW_FILE_LINES || line == 0 || line > lines.len() {
+        return None;
+    }
+    let start = line.saturating_sub(WINDOW_RADIUS).max(1);
+    let end = (line + WINDOW_RADIUS).min(lines.len());
+    Some((lines[start - 1..end].join("\n"), (start, end)))
 }
 
 // ---------------------------------------------------------------------------
@@ -458,6 +573,97 @@ mod tests {
         let (tree, changed) = memory.delta("t2", &[]);
         assert!(tree.is_some());
         assert!(changed.is_empty());
+    }
+
+    // The error pasted in the chat, shortened: PHP writes `file:line` first and `file(line)` in the trace.
+    const PHP_TRACE: &str = "Fatal error: Uncaught PDOException: SQLSTATE[HY000] [2002] Connection refused in /Users/x/ES/src/Core/Database.php:33 \
+        Stack trace: #0 /Users/x/ES/src/Core/Database.php(33): PDO->__construct('mysql:host=127....') \
+        #1 /Users/x/ES/src/Core/Database.php(48): App\\Core\\Database::getConnection() \
+        #2 /Users/x/ES/src/Models/User.php(23): App\\Core\\Database::table('users') \
+        #3 /Users/x/ES/src/Controllers/HomeController.php(14): App\\Models\\User::all() \
+        #4 /Users/x/ES/src/Core/Router.php(132): App\\Controllers\\HomeController->index() \
+        #5 /Users/x/ES/vendor/laravel/x.php(9): foo() \
+        #6 /Users/x/ES/public/index.php(12): App\\Core\\Router->dispatch('GET', '/')";
+
+    fn php_project() -> Vec<String> {
+        paths(&[
+            "public/index.php", "src/Core/Database.php", "src/Core/Router.php", "src/Models/User.php",
+            "src/Controllers/HomeController.php", "routes/web.php", "vendor/laravel/x.php", ".env",
+        ])
+    }
+
+    #[test]
+    fn a_stack_trace_names_the_files_and_lines_in_order() {
+        let refs = parse_trace_refs(PHP_TRACE, &php_project());
+        let got: Vec<(&str, Option<usize>)> = refs.iter().map(|r| (r.path.as_str(), r.line)).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("src/Core/Database.php", Some(33)),
+                ("src/Models/User.php", Some(23)),
+                ("src/Controllers/HomeController.php", Some(14)),
+                ("src/Core/Router.php", Some(132)),
+                ("public/index.php", Some(12)),
+            ]
+        );
+    }
+
+    #[test]
+    fn other_languages_write_the_line_differently() {
+        let all = paths(&["app/main.py", "src/index.js", "src/lib.rs", "src/Main.java"]);
+        let py = parse_trace_refs("File \"/p/app/main.py\", line 12, in run", &all);
+        assert_eq!(py, vec![TraceRef { path: "app/main.py".into(), line: Some(12) }]);
+        let js = parse_trace_refs("at start (/p/src/index.js:10:5)", &all);
+        assert_eq!(js, vec![TraceRef { path: "src/index.js".into(), line: Some(10) }]);
+        let rust = parse_trace_refs("  --> src/lib.rs:44:9", &all);
+        assert_eq!(rust, vec![TraceRef { path: "src/lib.rs".into(), line: Some(44) }]);
+        let java = parse_trace_refs("at Foo.bar(Main.java:42)", &all);
+        assert_eq!(java, vec![TraceRef { path: "src/Main.java".into(), line: Some(42) }]);
+    }
+
+    #[test]
+    fn trace_refs_do_not_guess() {
+        let all = paths(&["a/index.php", "b/index.php", "src/User.php"]);
+        // A bare name shared by two files is ambiguous; a name inside a longer word is not a match.
+        assert!(parse_trace_refs("index.php:3 e MyUser.php:9", &all).is_empty());
+        // A bare name with no line is only prose.
+        assert!(parse_trace_refs("o arquivo User.php está errado", &all).is_empty());
+        assert!(parse_trace_refs("sem referências", &all).is_empty());
+    }
+
+    #[test]
+    fn a_long_file_is_cut_around_the_error_line() {
+        let long: String = (1..=500).map(|n| format!("line {n}\n")).collect();
+        let (text, (from, to)) = window_around(&long, 250).unwrap();
+        assert_eq!((from, to), (190, 310));
+        assert!(text.starts_with("line 190\n"));
+        assert!(text.ends_with("line 310"));
+        let (_, (from, to)) = window_around(&long, 5).unwrap();
+        assert_eq!((from, to), (1, 65));
+        // A short file is sent whole, and a line past the end is ignored.
+        assert!(window_around("a\nb\nc", 2).is_none());
+        assert!(window_around(&long, 900).is_none());
+    }
+
+    #[test]
+    fn secrets_are_recognised() {
+        for name in [".env", "app/.env", ".env.local", ".env.production", "keys/server.pem", "id_rsa", "ssh/id_ed25519.pub", ".npmrc", "config/secrets.yml", "service-account-prod.json", "a/cert.p12"] {
+            assert!(is_sensitive(name), "{name} should be sensitive");
+        }
+        for name in [".env.example", ".env.sample", "src/Env.php", "environment.md", "composer.json", "src/Key.php", "README.md"] {
+            assert!(!is_sensitive(name), "{name} should be allowed");
+        }
+    }
+
+    #[test]
+    fn secrets_never_reach_the_context() {
+        let all = php_project();
+        // Not by @mention, not by word match, not by an error that names them.
+        let (files, unresolved) = resolve_mentions(&paths(&[".env", "src/Core/Database.php"]), &all);
+        assert_eq!(files, paths(&["src/Core/Database.php"]));
+        assert_eq!(unresolved, paths(&[".env"]));
+        assert!(relevant_paths("o que tem no env?", &all, 5).is_empty());
+        assert!(parse_trace_refs("erro em .env:3", &all).is_empty());
     }
 
     #[test]
