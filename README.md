@@ -13,6 +13,84 @@ O projeto tem três partes, cada uma em uma linguagem:
 | Extensão | `bridge/extension/` | JavaScript (Chrome MV3) | Digita a pergunta no Gemini, lê a resposta e devolve ao relay |
 | Scripts | `scripts/`, `bridge/*.sh` | sh | Instalação, build, diagnóstico e desinstalação |
 
+## O que o plugin faz
+
+O painel é uma aba no OpenIDEA (lado direito, ou pela barra de ferramentas e pelo botão de status). Abaixo, cada função e como usar.
+
+### Conversar com qualquer provedor
+
+- Escreva a pergunta e envie. A resposta aparece em tempo real, conforme chega.
+- **Troque de provedor e de modelo a cada mensagem.** A escolha fica salva como preferência, mas cada resposta guarda qual provedor e modelo a gerou.
+- A conversa inteira vai como contexto na próxima pergunta. O limite de mensagens enviadas é configurável (Settings › Multi Chat › *Messages sent as context*), e o limite de conversas guardadas também (*Conversations kept*, 50 por padrão).
+- Um **prompt de sistema** é enviado no início de toda conversa, para qualquer provedor (Settings › *System prompt*).
+- Se o provedor estiver sobrecarregado (erros 429 ou 5xx), o plugin tenta de novo sozinho: espera 3, 8 e 15 segundos. O botão **Parar** interrompe a resposta a qualquer momento.
+- Para o Gemini, se o modelo escolhido continuar sobrecarregado depois das tentativas, ele responde uma vez com um modelo de reserva.
+- A lista de modelos é buscada no próprio provedor (botão de atualizar). Você também pode digitar os modelos à mão nas configurações de cada provedor custom.
+
+### Anexar o arquivo ou a seleção
+
+- Clique em **Attach** (ou *Anexar*). O plugin pega o **arquivo aberto** ou, se houver texto selecionado, **só a seleção**.
+- Você pode anexar vários arquivos; o plugin guarda até 20 e mostra a lista de anexos antes de enviar.
+- Os anexos entram no contexto da pergunta, então você pode pedir, por exemplo, "refatore esta função" ou "explique o erro".
+- Anexar não altera nada no arquivo. Só a ação **Aplicar** mexe nele, e só quando você aperta o botão.
+
+### Copiar código
+
+- Cada bloco de código da resposta tem o botão **Copiar**. Ele usa a área de transferência do sistema.
+- Se a página do painel não puder acessar a área de transferência, o plugin copia pelo próprio OpenIDEA.
+
+### Ver o diff antes de aplicar
+
+- Em um bloco de código que pode ser aplicado a um arquivo anexado, o botão **Diff** abre o **diff do IDE**: à esquerda, *Atual* (o arquivo como está), e à direita, *Proposto* (como ficaria com a resposta).
+- Nada é gravado ao abrir o diff. Você decide depois se aplica.
+
+### Aplicar a resposta no arquivo
+
+Há três formas, todas com o arquivo anexado como alvo:
+
+- **Aplicar no arquivo** (*Apply to file*): substitui o arquivo, ou a seleção anexada, pelo bloco de código. A mudança é um único passo de desfazer: use ⌘Z no editor.
+- **Aplicar no trecho** (*Apply to the part*): para mudanças pequenas em arquivos grandes. Quando a resposta traz trechos no formato `<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE`, cada trecho é procurado no arquivo atual e trocado pelo novo. Um trecho que aparece mais de uma vez não é aplicado. Um trecho de código também pode ser localizado pela assinatura da função ou classe, mesmo que o arquivo tenha mudado de lugar.
+- **Aplicar todos** (*Apply all*): aplica cada bloco da resposta no arquivo certo, na ordem. Um bloco que o plugin não consegue ligar a um arquivo anexado fica em espera; você aplica esse um a um.
+
+Antes de aplicar, o plugin confere se o código parece mesmo ser para aquele arquivo. Mudanças suspeitas (por exemplo, um arquivo inteiro colado sobre uma seleção pequena, ou código de outro arquivo) são retidas e pedem confirmação.
+
+Se o arquivo mudou desde que você o anexou (você editou, ou desfez uma aplicação anterior), a aplicação de **arquivo inteiro** é recusada, com a orientação de anexar o arquivo de novo ou usar *Aplicar no trecho*, que procura o código onde ele está agora.
+
+Para o que é editado pelo plugin valem as permissões `editor.read` e `editor.write`. Nada é aplicado sem o clique no botão.
+
+### Criar arquivo novo
+
+- Em um bloco de código, o botão **Criar arquivo** grava o conteúdo como um arquivo novo dentro do projeto aberto, e o abre no editor.
+- Se o arquivo já existe, o plugin **pergunta antes de substituir**. Nunca substitui em silêncio.
+- Caminhos fora do projeto (como `../` ou `/etc/...`) são recusados.
+- Um bloco que parece um comando de terminal, e não o conteúdo do arquivo, pede confirmação antes de virar arquivo.
+- Se você pedir um arquivo na pergunta ("crie um README.md"), o plugin reconhece os arquivos da resposta e pode criá-los sozinho. Isso é **desligado por padrão** (Settings › *Save files the AI creates straight into the project*). Mesmo ligado, nunca substitui um arquivo existente.
+
+### Usar o Gemini pelo site (sem chave)
+
+- Com o provedor **Gemini — site automático (extensão)**, a pergunta é enviada à sua conversa no gemini.google.com, na conta que você já usa. Há também os provedores **Gemini, Claude e ChatGPT — site (sua conta)**, que usam o site do respectivo serviço pelo mesmo mecanismo de área de transferência descrito abaixo.
+- Na primeira pergunta o plugin abre o site em segundo plano; nas seguintes, continua a mesma conversa.
+- O plugin não lê cookies nem a sua senha. Veja a seção da ponte mais abaixo para a instalação.
+- Modo "site" sem extensão: o plugin abre o site, você copia a resposta e aperta **Trazer a resposta copiada** (⌘⌥V). O plugin reconhece a próxima resposta diferente que aparecer na área de transferência.
+
+### Histórico de conversas
+
+- Cada conversa é salva localmente e aparece na lista lateral. Você pode abrir, renomear e apagar uma conversa.
+- **Limpar histórico** apaga todas de uma vez.
+- **Exportar** gera um arquivo Markdown (`.md`) com o título, cada pergunta, cada resposta com o provedor e o modelo usados.
+- **Nova conversa** (⌘⌥N) começa do zero, sem apagar as anteriores.
+
+### Entrar com Google (Gemini)
+
+- Além da chave gratuita do Gemini, você pode entrar com a conta Google. O login é renovado sozinho e pode ser desfeito com *Sair*.
+
+### O que o plugin **não** faz
+
+- Não executa comandos no terminal.
+- Não edita arquivos sem você clicar em **Aplicar** (ou ativar a criação automática de arquivos novos).
+- Não tem agente: cada pergunta é uma resposta, sem laço de ações.
+- Não envia nada a um provedor que você não escolheu.
+
 ## Estrutura
 
 ```
