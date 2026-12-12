@@ -395,8 +395,160 @@
     pendente = false;
   }
 
+  // ------------------------------------------------------------------------------------- seletor de modelo
+  //
+  // O Gemini escolhe o modelo por um botão perto da caixa de mensagem que abre um menu. Cada passo aqui é imediato (abrir,
+  // ler, escolher, fechar); quem espera o menu aparecer é o script de fundo. Como o HTML muda sem aviso, o botão é
+  // procurado por atributos conhecidos e, se falharem, pela posição e pelo texto.
+
+  const SELETORES_MODELO = [
+    '[data-test-id="bard-mode-menu-button"]',
+    'button[data-test-id*="mode-menu"]',
+    'button[data-test-id*="model-picker"]',
+    'button[data-test-id*="model-selector"]',
+    'button[data-test-id*="model-menu"]',
+  ];
+  const ROTULO_MODELO = /\b(modelo|model|modo|mode)\b|r[aá]pido|fast|racioc|think|\bpro\b|flash|ultra|deep/i;
+  const SELETORES_PAINEL = '[role="menu"], .mat-mdc-menu-panel, [role="listbox"], .cdk-overlay-pane, mat-bottom-sheet-container, [role="dialog"]';
+  const SELETORES_ITEM = '[role="menuitem"], [role="menuitemradio"], [role="option"], button.mat-mdc-menu-item, mat-option, .mat-mdc-option, [data-test-id^="bard-mode-option"], [data-test-id*="mode-option"], [data-test-id*="model-option"]';
+
+  // Setas que o Material usa em botões que abrem menu.
+  const ICONES_SETA = ['arrow_drop_down', 'expand_more', 'keyboard_arrow_down', 'unfold_more', 'expand_all', 'arrow_drop_up'];
+  const SELETORES_CLICAVEIS = 'button, [role="button"], [role="combobox"], mat-select, [aria-haspopup], [tabindex="0"]';
+  const CONHECIDOS = ['rapido', 'raciocinio', 'pro'];
+
+  // Botões na região da caixa de mensagem, com o que ajuda a reconhecer o seletor de modelo.
+  function candidatosModelo() {
+    const editor = acharEditor();
+    if (!editor) return [];
+    const ref = editor.getBoundingClientRect();
+    return todos(SELETORES_CLICAVEIS)
+      .filter(visivel)
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        const texto = squash(el.innerText || '');
+        const rotulo = rotuloDe(el);
+        const seta = [...el.querySelectorAll('mat-icon, [fonticon], .material-symbols-outlined, .google-symbols')].some((i) =>
+          ICONES_SETA.includes((i.getAttribute('fonticon') || i.textContent || '').trim()),
+        );
+        return { el, r, texto, rotulo, seta };
+      })
+      .filter(({ r, texto }) => r.top > ref.top - 120 && r.top < ref.bottom + 260 && texto.length > 0 && texto.length <= 40);
+  }
+
+  function acharSeletorModelo() {
+    for (const s of SELETORES_MODELO) {
+      const botao = todos(s).find(visivel);
+      if (botao) return botao;
+    }
+    // Pela pontuação: um botão curto da região da caixa de mensagem que abre menu e tem cara de nome de modelo. Botões de
+    // enviar, microfone e anexo não têm texto, então já ficam de fora.
+    const pontuados = candidatosModelo()
+      .filter(({ rotulo, texto }) => !NAO_ENVIAR.test(rotulo) && !/^(enviar|send)$/i.test(texto))
+      .map((c) => {
+        let pontos = 0;
+        if (c.seta) pontos += 3; // abre menu
+        if (c.el.getAttribute('aria-haspopup') || c.el.getAttribute('role') === 'combobox' || c.el.tagName === 'MAT-SELECT') pontos += 3;
+        if (CONHECIDOS.includes(MultichatModelo.canonico(c.texto))) pontos += 3; // "Rápido", "Raciocínio", "Pro"
+        if (ROTULO_MODELO.test(`${c.texto} ${c.rotulo}`)) pontos += 2;
+        return { ...c, pontos };
+      })
+      .filter((c) => c.pontos >= 5)
+      .sort((a, b) => b.pontos - a.pontos || b.r.left - a.r.left);
+    return pontuados.length ? pontuados[0].el : null;
+  }
+
+  // Para ajustar o seletor sem adivinhar: o que há na região da caixa de mensagem e no painel aberto. Só rótulos e
+  // atributos dos botões da interface; nada da conversa.
+  function diagnosticoModelo() {
+    const editor = acharEditor();
+    const ref = editor ? editor.getBoundingClientRect() : null;
+    const itens = todos(SELETORES_CLICAVEIS + ', [data-test-id]')
+      .filter(visivel)
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          tag: el.tagName.toLowerCase(),
+          texto: squash(el.innerText || '').slice(0, 50),
+          rotulo: rotuloDe(el).slice(0, 70),
+          testid: el.getAttribute('data-test-id') || '',
+          popup: el.getAttribute('aria-haspopup') || '',
+          expandido: el.getAttribute('aria-expanded') || '',
+          papel: el.getAttribute('role') || '',
+          classe: String(el.className && el.className.baseVal !== undefined ? el.className.baseVal : el.className || '').slice(0, 70),
+          icone: iconeDe(el),
+          topo: Math.round(r.top),
+          esq: Math.round(r.left),
+        };
+      })
+      .filter((i) => (!ref || (i.topo > ref.top - 160 && i.topo < ref.bottom + 300)) && (i.texto || i.testid || i.rotulo));
+    const paineis = todos(SELETORES_PAINEL).filter(visivel);
+    const painel = paineis[paineis.length - 1];
+    return {
+      ok: true,
+      editor: ref ? { topo: Math.round(ref.top), base: Math.round(ref.bottom), esq: Math.round(ref.left), larg: Math.round(ref.width) } : null,
+      janela: { larg: window.innerWidth, alt: window.innerHeight },
+      itens: itens.slice(0, 50),
+      painel: painel ? { tag: painel.tagName.toLowerCase(), classe: String(painel.className || '').slice(0, 80), texto: squash(painel.innerText || '').slice(0, 600), html: painel.outerHTML.slice(0, 3500) } : null,
+    };
+  }
+
+  function itensDoMenu() {
+    const paineis = todos(SELETORES_PAINEL).filter(visivel);
+    const painel = paineis[paineis.length - 1];
+    if (!painel) return [];
+    return todos(SELETORES_ITEM, painel)
+      .filter(visivel)
+      .map((el) => ({
+        el,
+        rotulo: MultichatModelo.rotuloDoItem(el.innerText || ''),
+        atual:
+          el.getAttribute('aria-checked') === 'true' ||
+          el.getAttribute('aria-selected') === 'true' ||
+          /selected|checked|active/.test(el.className || '') ||
+          ['check', 'check_circle', 'done'].includes(iconeDe(el)),
+      }))
+      .filter((i) => i.rotulo);
+  }
+
+  function fecharMenu() {
+    for (const alvo of [document.activeElement, document.body, document]) {
+      if (!alvo) continue;
+      for (const tipo of ['keydown', 'keyup']) {
+        alvo.dispatchEvent(new KeyboardEvent(tipo, { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+      }
+    }
+    const fundo = todos('.cdk-overlay-backdrop').find(visivel);
+    if (fundo) fundo.click();
+    return itensDoMenu().length === 0;
+  }
+
   function tratar(msg) {
     switch (msg && msg.cmd) {
+      case 'modelo-estado': {
+        const botao = acharSeletorModelo();
+        return { ok: true, achou: !!botao, atual: botao ? squash(botao.innerText || rotuloDe(botao)) : '' };
+      }
+      case 'modelo-abrir': {
+        if (itensDoMenu().length) return { ok: true, jaAberto: true };
+        const botao = acharSeletorModelo();
+        if (!botao) return { ok: false, motivo: 'sem_seletor_modelo' };
+        botao.click();
+        return { ok: true };
+      }
+      case 'modelo-opcoes':
+        return { ok: true, opcoes: itensDoMenu().map(({ rotulo, atual }) => ({ rotulo, atual })) };
+      case 'modelo-escolher': {
+        const itens = itensDoMenu();
+        const escolhido = MultichatModelo.escolher(itens, String(msg.alvo || ''));
+        if (!escolhido) return { ok: false, motivo: 'modelo_nao_achado', opcoes: itens.map((i) => i.rotulo) };
+        escolhido.el.click();
+        return { ok: true, rotulo: escolhido.rotulo };
+      }
+      case 'modelo-fechar':
+        return { ok: fecharMenu() };
+      case 'modelo-diagnostico':
+        return diagnosticoModelo();
       case 'ping':
         return { ok: true };
       case 'begin': {

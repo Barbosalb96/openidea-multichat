@@ -22,9 +22,10 @@ titulo "2/4 Conferindo o JavaScript"
 for f in web/index.html; do
   node -e "const h=require('fs').readFileSync('$f','utf8');const m=h.match(/<script>([\s\S]*)<\/script>/);new Function(m[1]);" && ok "$f"
 done
-for f in bridge/relay/relay.js bridge/extension/background.js bridge/extension/content.js bridge/extension/popup.js; do
+for f in bridge/relay/relay.js bridge/extension/background.js bridge/extension/content.js bridge/extension/modelo.js bridge/extension/popup.js; do
   node --check "$f" && ok "$f"
 done
+node scripts/test-bridge.js >/dev/null 2>&1 && ok "testes da ponte (relay e nomes de modelo)" || { falha "os testes da ponte falharam: rode 'node scripts/test-bridge.js'"; exit 1; }
 
 titulo "3/4 Compilando e validando o plugin"
 openidea-plugin build 2>&1 | grep -E "lucas.multichat|^ok|error" || true

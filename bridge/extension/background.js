@@ -9,15 +9,19 @@
 //
 // Nada aqui lê cookies, tokens ou qualquer coisa fora da página do Gemini.
 
+importScripts('modelo.js'); // regras de nomes de modelo (as mesmas que o content.js usa)
+
 const PONTE = 'http://127.0.0.1:47831';
 const HOST = 'com.multichat.relay';
 const GEMINI = 'https://gemini.google.com/';
 const MAX_HISTORICO = 15;
 
 // Limites de tempo
-const LIMITE_INICIO_MS = 60 * 1000; // o Gemini precisa começar a responder em até 1 minuto
-const LIMITE_TRAVADO_MS = 90 * 1000; // gerando, mas sem nenhum texto novo por 90 s
-const LIMITE_TOTAL_MS = 8 * 60 * 1000;
+// Modelos que pensam antes de escrever (raciocínio, pro) podem ficar minutos sem texto: os limites dão folga para isso.
+const LIMITE_INICIO_MS = 3 * 60 * 1000; // o Gemini precisa começar a responder em até 3 minutos
+const LIMITE_TRAVADO_MS = 5 * 60 * 1000; // gerando, mas sem nenhum texto novo por 5 minutos
+const LIMITE_TOTAL_MS = 20 * 60 * 1000; // abaixo dos 30 minutos que a ponte guarda cada resposta
+const SINAL_DE_VIDA_MS = 15 * 1000; // enquanto espera, avisa a ponte que segue viva (ela desiste de quem some por 40 s)
 const ESTABILIDADE_MS = 700; // texto parado e botões de copiar visíveis por este tempo = terminou
 
 const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -198,7 +202,7 @@ async function esperarPagina(abaId) {
   let r = await passo(abaId, { cmd: 'ping' });
   if (!(r && r.ok)) {
     try {
-      await chrome.scripting.executeScript({ target: { tabId: abaId }, files: ['content.js'] });
+      await chrome.scripting.executeScript({ target: { tabId: abaId }, files: ['modelo.js', 'content.js'] });
     } catch (e) {
       /* a página pode ainda estar carregando: o laço abaixo tenta de novo */
     }
@@ -211,7 +215,7 @@ async function esperarPagina(abaId) {
       try {
         await chrome.tabs.reload(abaId);
         await esperarCarregar(abaId);
-        await chrome.scripting.executeScript({ target: { tabId: abaId }, files: ['content.js'] });
+        await chrome.scripting.executeScript({ target: { tabId: abaId }, files: ['modelo.js', 'content.js'] });
       } catch (e) {
         /* continua tentando */
       }
@@ -309,6 +313,72 @@ chrome.runtime.onMessage.addListener((msg, _remetente, responder) => {
 
 // ------------------------------------------------------------------------------------------------ uma pergunta
 
+// ------------------------------------------------------------------------------------------------ modelo do Gemini
+
+/** Espera o menu de modelos aparecer e devolve as opções (vazio se não aparecer). */
+async function esperarOpcoes(abaId) {
+  for (let i = 0; i < 16; i++) {
+    await dormir(150);
+    const r = await passo(abaId, { cmd: 'modelo-opcoes' });
+    if (r && r.ok && r.opcoes && r.opcoes.length) return r.opcoes;
+  }
+  return [];
+}
+
+/** Abre o menu de modelos da página, lê as opções e fecha. Não envia nada ao Gemini. */
+async function lerModelos(abaId) {
+  const mostrou = await reexibirJanela(abaId); // numa janela minimizada o menu pode nem aparecer
+  try {
+    const estado = await passo(abaId, { cmd: 'modelo-estado' });
+    // Quando não acha o seletor ou o menu vem vazio, devolve o que a página tem naquela região: sem isso, ajustar a busca
+    // é adivinhar o HTML do Gemini.
+    if (!estado.ok || !estado.achou) {
+      return { ok: false, motivo: 'sem_seletor', atual: '', modelos: [], diagnostico: await passo(abaId, { cmd: 'modelo-diagnostico' }) };
+    }
+    const abriu = await passo(abaId, { cmd: 'modelo-abrir' });
+    if (!abriu.ok) return { ok: false, motivo: 'sem_seletor', atual: estado.atual, modelos: [], diagnostico: await passo(abaId, { cmd: 'modelo-diagnostico' }) };
+    const opcoes = await esperarOpcoes(abaId);
+    const diagnostico = opcoes.length ? null : await passo(abaId, { cmd: 'modelo-diagnostico' });
+    await passo(abaId, { cmd: 'modelo-fechar' });
+    const modelos = MultichatModelo.limparOpcoes(opcoes.map((o) => o.rotulo));
+    return { ok: modelos.length > 0, motivo: modelos.length ? '' : 'menu_vazio', atual: estado.atual, modelos, ...(diagnostico ? { diagnostico } : {}) };
+  } finally {
+    if (mostrou) await minimizarJanela(abaId);
+  }
+}
+
+/**
+ * Troca o modelo da página para `alvo`, se já não for ele. Nunca impede a pergunta: se não der, devolve uma nota que o
+ * plugin mostra ao usuário, e a pergunta segue com o modelo que estava selecionado.
+ */
+async function trocarModelo(abaId, alvo) {
+  const estado = await passo(abaId, { cmd: 'modelo-estado' });
+  if (!estado.ok || !estado.achou) {
+    return { ok: false, nota: 'Não achei o seletor de modelo na página do Gemini; usei o modelo que estava selecionado lá.' };
+  }
+  if (MultichatModelo.mesmoModelo(estado.atual, alvo)) return { ok: true };
+  const mostrou = await reexibirJanela(abaId);
+  try {
+    const abriu = await passo(abaId, { cmd: 'modelo-abrir' });
+    if (!abriu.ok) return { ok: false, nota: `Não consegui abrir o seletor de modelo; usei "${estado.atual}".` };
+    const vistas = MultichatModelo.limparOpcoes((await esperarOpcoes(abaId)).map((o) => o.rotulo));
+    const escolha = await passo(abaId, { cmd: 'modelo-escolher', alvo });
+    if (!escolha.ok) {
+      await passo(abaId, { cmd: 'modelo-fechar' });
+      return { ok: false, nota: `Não consegui trocar para "${alvo}". Opções que vi na página: ${vistas.join(', ') || 'nenhuma'}. Usei "${estado.atual}".` };
+    }
+    await dormir(400);
+    const depois = await passo(abaId, { cmd: 'modelo-estado' });
+    await passo(abaId, { cmd: 'modelo-fechar' });
+    if (depois.ok && MultichatModelo.mesmoModelo(depois.atual, estado.atual) && !MultichatModelo.mesmoModelo(depois.atual, alvo)) {
+      return { ok: false, nota: `A página não trocou para "${alvo}"; usei "${estado.atual}".` };
+    }
+    return { ok: true };
+  } finally {
+    if (mostrou) await minimizarJanela(abaId);
+  }
+}
+
 async function executar(job) {
   const inicio = Date.now();
   const titulo = (job.meta && job.meta.title) || '';
@@ -371,6 +441,22 @@ async function executar(job) {
   }
   if (!(await esperarPagina(aba.id))) return falhar('sem_pagina');
 
+  // Pedido só para descobrir os modelos do seletor (botão de atualizar do plugin): não envia pergunta nenhuma.
+  if (job.kind === 'models') {
+    const lido = await lerModelos(aba.id);
+    await definirStatus({ fase: 'concluido', jobId: job.id, codigo: null, mensagem: '' });
+    await enviarEvento({ id: job.id, type: 'done', text: JSON.stringify(lido) });
+    return;
+  }
+
+  // O modelo que o usuário escolheu no plugin. Se não der para trocar, a pergunta segue com o modelo da página.
+  const modeloPedido = job.meta && job.meta.model ? String(job.meta.model) : '';
+  if (modeloPedido) {
+    await fase('modelo');
+    const troca = await trocarModelo(aba.id, modeloPedido);
+    if (!troca.ok && troca.nota) await enviarEvento({ id: job.id, type: 'note', message: troca.nota });
+  }
+
   // 2. A pergunta na caixa de mensagem (a página pode ainda estar carregando)
   await fase('digitando');
   let inicioDaCaixa = { ok: false, motivo: 'sem_editor' };
@@ -422,9 +508,16 @@ async function executar(job) {
   let transmitindo = false;
   let reexibida = false;
 
+  let ultimoSinal = Date.now();
   try {
     for (;;) {
       await esperarMudanca(1000);
+      // Sem isso, um modelo que pensa calado por mais de 40 s faz a ponte achar que a extensão sumiu, e a pergunta
+      // seguinte, que espera na fila, seria cancelada.
+      if (Date.now() - ultimoSinal > SINAL_DE_VIDA_MS) {
+        ultimoSinal = Date.now();
+        dizerOla();
+      }
       retrato = await passo(aba.id, { cmd: 'state', antes: inicioDaCaixa.antes });
       const agora = Date.now();
       if (!retrato.ok) return falhar('aba_fechada');

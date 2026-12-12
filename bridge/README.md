@@ -44,7 +44,7 @@ Undo: remove the extension in `chrome://extensions` and run `./install.sh --unin
   send it from OpenIDEA. Google's terms are about automated use of its services; keep the volume human, and know the
   risk is on your account. Use the Gemini API if you need volume.
 * **It depends on Gemini's page.** If Google changes the page, the extension may stop finding the message box or the
-  answer. The selectors are in `extension/content.js` (`EDITOR_SELECTORS`, `findSendButton`, `answerOf`).
+  answer. The selectors are in `extension/content.js` (`SELETORES_EDITOR`, `acharBotaoEnviar`, `respostaEmMarkdown`, and `acharSeletorModelo` for the model picker).
 * **Security.** The relay only listens on `127.0.0.1`. The plugin must send a custom header and the extension is
   recognised by its `chrome-extension://` origin, so a web page cannot call it (browsers refuse the preflight and cannot
   forge that origin). Anything already running on your computer as you can still reach it.

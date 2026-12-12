@@ -94,7 +94,7 @@ function handOutJob() {
       job.status = 'running';
       job.phase = 'picked';
       job.startedAt = Date.now();
-      return { id: job.id, conv: job.conv, text: job.text, newChat: job.newChat, meta: job.meta };
+      return { id: job.id, conv: job.conv, text: job.text, newChat: job.newChat, kind: job.kind, meta: job.meta };
     }
   }
   return null;
@@ -162,15 +162,18 @@ const server = http.createServer(async (req, res) => {
     if (path === '/ask' && req.method === 'POST') {
       if (!fromPlugin(req)) return send(res, 403, { error: 'forbidden' });
       const body = await readBody(req);
-      if (typeof body.text !== 'string' || !body.text.trim()) return send(res, 400, { error: 'empty text' });
+      // A "models" job only reads the model picker of the page: it carries no question.
+      const kind = body.kind === 'models' ? 'models' : 'chat';
+      if (kind === 'chat' && (typeof body.text !== 'string' || !body.text.trim())) return send(res, 400, { error: 'empty text' });
       const id = crypto.randomUUID();
       jobs.set(id, {
         id,
         conv: String(body.conv || ''),
-        text: body.text,
+        kind,
+        text: typeof body.text === 'string' ? body.text : '',
         newChat: !!body.newChat,
         // Free-form facts for the extension's history (file names, a title): never interpreted here.
-        meta: body.meta && typeof body.meta === 'object' ? { files: Array.isArray(body.meta.files) ? body.meta.files.slice(0, 40).map(String) : [], title: String(body.meta.title || '').slice(0, 120) } : { files: [], title: '' },
+        meta: body.meta && typeof body.meta === 'object' ? { files: Array.isArray(body.meta.files) ? body.meta.files.slice(0, 40).map(String) : [], title: String(body.meta.title || '').slice(0, 120), model: String(body.meta.model || '').slice(0, 80) } : { files: [], title: '', model: '' },
         status: 'queued',
         phase: 'queued',
         code: null,
@@ -179,6 +182,7 @@ const server = http.createServer(async (req, res) => {
         text_out: '',
         cancel: false,
         error: null,
+        note: '',
         done: false,
       });
       queue.push(id);
@@ -198,6 +202,7 @@ const server = http.createServer(async (req, res) => {
         text: job.text_out,
         done: job.done,
         error: job.error,
+        note: job.note || '',
         extension: Date.now() - extensionSeenAt < 40 * 1000,
         waitedMs: job.status === 'queued' ? Date.now() - job.createdAt : 0,
       });
@@ -266,6 +271,7 @@ const server = http.createServer(async (req, res) => {
         job.text_out = body.text; // the whole answer so far
         if (job.phase !== 'streaming' && body.text) job.phase = 'streaming';
       }
+      if (body.type === 'note' && typeof body.message === 'string') job.note = body.message.slice(0, 400);
       if (body.type === 'error') {
         job.error = String(body.message || 'error');
         job.code = String(body.code || 'error').slice(0, 32);

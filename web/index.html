@@ -100,7 +100,10 @@
   .proposals .pitem { display: flex; align-items: center; gap: 8px; padding: 4px 0; flex-wrap: wrap; }
   .proposals .ppath { font-family: ui-monospace, Menlo, monospace; }
   .proposals .pstat { opacity: 0.7; margin-right: auto; }
-  .phead { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 8px; cursor: pointer; user-select: none; }
+  .proposals .pall { float: right; display: inline-flex; gap: 6px; }
+  .proposals .pbtns { display: inline-flex; gap: 6px; align-items: center; }
+  .proposals .pdone { font-weight: 600; } .proposals .pdone.accepted { color: var(--accent); } .proposals .pdone.rejected { opacity: 0.7; }
+  .phead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 3px 6px 3px 8px; cursor: pointer; user-select: none; }
   .phead:hover { background: var(--hover); }
   .phead .tog { width: 10px; color: var(--muted); font-size: 10px; }
   .phead .pname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -108,7 +111,7 @@
   .pre pre { margin: 0; padding: 6px 8px 8px; overflow-x: auto; border-top: 1px solid var(--border); }
   .pre[data-open="0"] pre { display: none; }
   .pre pre code { background: none; padding: 0; font-size: 12px; }
-  .pre .acts { display: flex; gap: 4px; flex: 0 0 auto; }
+  .pre .acts { display: flex; flex-wrap: wrap; gap: 4px; flex: 0 0 auto; margin-left: auto; max-width: 100%; }
   .pre .acts button { font-size: 11px; padding: 1px 7px; border-radius: 5px; border: 1px solid var(--border); background: var(--panel); color: var(--muted); }
   .pre .acts button:hover { color: var(--text); }
   .pre .acts button.apply { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
@@ -121,7 +124,7 @@
 
   footer { flex: 0 0 auto; padding: 6px 10px 10px; border-top: 1px solid var(--border); background: var(--panel); }
   #chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
-  #scopebar { align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; }
+  #scopebar { align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; flex-wrap: wrap; }
   #scopebar select, #scopebar input { background: var(--hover); color: inherit; border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px; font: inherit; }
   #scopebar input { flex: 1; min-width: 0; }
   .chip { display: inline-flex; align-items: center; gap: 6px; padding: 1px 4px 1px 8px; border-radius: 99px; background: var(--hover); font-size: 12px; }
@@ -232,7 +235,7 @@
       send: "Send", stop: "Stop", you: "You", ph: "Message… (Enter sends, Shift+Enter new line)",
       hint: "Keys stay in the OS keychain; the plugin never reads them.",
       needKey: (n) => `No API key for ${n}.`, getKey: "Get a key", addKey: "Open Settings › Plugins",
-      refreshed: "Model list updated", copy: "Copy", copied: "Copied", attachNone: "Nothing attached",
+      refreshed: "Model list updated", copy: "Copy", copied: "Copied", copyFail: "Could not copy", attachNone: "Nothing attached",
       search: "Search chats", exportBtn: "Export chat", clear: "Clear all", close: "Close", confirmClear: "Click again to confirm",
       rename: "Rename", del: "Delete", tokens: "tokens", stopped: "stopped", thinking: "Thinking…", attached: "Attached",
       needLogin: "Sign in with your Google account to use Gemini without an API key.", signIn: "Sign in with Google",
@@ -255,7 +258,7 @@
       step1Reuse: (n) => `Switch to the ${n} tab you already have open (same conversation) and click its message box.`,
       step1: (n) => `In the browser, click the ${n} message box.`, step2: "Paste with ⌘V and press Enter.",
       step3: "When it answers, copy the answer (⌘C), come back to the IDE and press ⌘⌥V or the button below.",
-      bringReply: "Bring the copied answer (⌘⌥V)", recopy: "Copy again", reopen: "Open the site again", recopied: "Copied again", diff: "Diff", apply: "Apply to file", applied: (n) => `Applied to ${n}. Undo with ⌘Z.`, allowEdit: "allow edits",
+      bringReply: "Bring the copied answer (⌘⌥V)", recopy: "Copy again", reopen: "Open the site again", recopied: "Copied again", diff: "Diff", apply: "Apply", applied: (n) => `Applied and saved: ${n}.`, appliedEditor: (n) => `Applied to ${n} in the editor, not saved (it had unsaved changes of yours): save with ⌘S.`, allowEdit: "allow edits",
       phConnecting: (n) => `Connecting to ${n}…`, phWaiting: "Waiting for the first words…", phThinking: "Thinking…", phWriting: "Writing…",
       phRetry: (p, c, left, a, of) => `${p} is busy (${c}). Trying again in ${left}s (${a}/${of})…`, phRetrying: (p) => `Trying ${p} again…`,
       phLogin: "Waiting for the login in your browser…", phRefresh: "Updating the model list…",
@@ -266,7 +269,7 @@
       send: "Enviar", stop: "Parar", you: "Você", ph: "Mensagem… (Enter envia, Shift+Enter quebra linha)",
       hint: "As chaves ficam no chaveiro do sistema; o plugin nunca as lê.",
       needKey: (n) => `Falta a chave de API de ${n}.`, getKey: "Obter chave", addKey: "Abrir Ajustes › Plugins",
-      refreshed: "Lista de modelos atualizada", copy: "Copiar", copied: "Copiado", attachNone: "Nada anexado",
+      refreshed: "Lista de modelos atualizada", copy: "Copiar", copied: "Copiado", copyFail: "Não consegui copiar", attachNone: "Nada anexado",
       search: "Buscar conversas", exportBtn: "Exportar conversa", clear: "Limpar tudo", close: "Fechar", confirmClear: "Clique de novo para confirmar",
       rename: "Renomear", del: "Excluir", tokens: "tokens", stopped: "interrompido", thinking: "Pensando…", attached: "Anexo",
       needLogin: "Entre com sua conta Google para usar o Gemini sem chave de API.", signIn: "Entrar com Google",
@@ -289,7 +292,7 @@
       step1Reuse: (n) => `Vá para a aba do ${n} que você já tem aberta (mesma conversa) e clique na caixa de mensagem.`,
       step1: (n) => `No navegador, clique na caixa de mensagem do ${n}.`, step2: "Cole com ⌘V e aperte Enter.",
       step3: "Quando ele responder, copie a resposta (⌘C), volte para o IDE e aperte ⌘⌥V ou o botão abaixo.",
-      bringReply: "Trazer a resposta copiada (⌘⌥V)", recopy: "Copiar de novo", reopen: "Abrir o site de novo", recopied: "Copiado de novo", diff: "Diff", apply: "Aplicar no arquivo", applied: (n) => `Aplicado em ${n}. Desfaça com ⌘Z.`, allowEdit: "permitir edição",
+      bringReply: "Trazer a resposta copiada (⌘⌥V)", recopy: "Copiar de novo", reopen: "Abrir o site de novo", recopied: "Copiado de novo", diff: "Diff", apply: "Aplicar", applied: (n) => `Aplicado e salvo: ${n}.`, appliedEditor: (n) => `Aplicado em ${n} no editor, sem salvar (havia mudanças suas não salvas): salve com ⌘S.`, allowEdit: "permitir edição",
       phConnecting: (n) => `Conectando ao ${n}…`, phWaiting: "Aguardando as primeiras palavras…", phThinking: "Pensando…", phWriting: "Escrevendo…",
       phRetry: (p, c, left, a, of) => `${p} está ocupado (${c}). Nova tentativa em ${left}s (${a}/${of})…`, phRetrying: (p) => `Tentando ${p} de novo…`,
       phLogin: "Aguardando o login no navegador…", phRefresh: "Atualizando a lista de modelos…",
@@ -371,24 +374,34 @@
       if (!fence) { const hh = hintOf(line); if (hh) hint = hh; else { const nf = newFileOf(line); if (nf) { const hd = isHeading(line); if (hd || !newStrong) { newHint = nf; newStrong = hd; } } } }
       if (fence) {
         flushPara(); flushList();
-        const forFile = hint; hint = "";
+        let forFile = hint; hint = "";
         const key = scope + ":" + (blockNo++);
         const code = []; i++;
         while (i < lines.length && !/^\s*```+\s*$/.test(lines[i])) code.push(lines[i++]);
         i++;
+        // A block of the agent's own XML actions is not a file: no file name, no Apply, Diff or Create file.
+        // Previews the plugin draws for a proposed change are marked "agent-…": they are never applied as code (that wrote
+        // a diff over a file once). The Accept button of the proposals is the only way to apply them.
+        const isPreview = /^agent-/.test(fence[1] || "");
+        const previewPath = isPreview ? (fence[1] || "").split(":").slice(1).join(":") : "";
+        const previewItem = previewPath && previewButtonsOn ? proposalFor(previewPath) : null;
+        if (previewItem) previewPathsShown.add(previewItem.path);
+        const isAgent = isPreview || code.some((l) => /<\/?(action|read_file|write_file|patch_file)[\s>\/]/.test(l));
+        if (isAgent) forFile = "";
         // The name mentioned before goes to the first block that can be that file; a command block is skipped.
         let makeFile = "";
-        if (!forFile && newHint && !code.some((l) => /^\s*<{5,9}\s*SEARCH\s*$/i.test(l))) {
+        if (!isAgent && !forFile && newHint && !code.some((l) => /^\s*<{5,9}\s*SEARCH\s*$/i.test(l))) {
           if (fitsFile(fence[1], newHint, code)) { makeFile = newHint; newHint = ""; newStrong = false; }
         } else { newHint = ""; newStrong = false; }
         const lineCount = code.length;
         const open = key in blockOpen ? blockOpen[key] : (scope === "stream" || (totalBlocks <= 1 && lineCount <= 15));
         const isPatch = code.some((l) => /^\s*<{5,9}\s*SEARCH\s*$/i.test(l));
-        const label = forFile || makeFile || (isPatch ? t("patch") : fence[1] ? fence[1].toUpperCase() : t("code"));
+        const label = isPreview ? (L === "pt" ? `Prévia: ${previewPath || "alteração"}` : `Preview: ${previewPath || "change"}`)
+          : isAgent ? (L === "pt" ? "Ações do agente" : "Agent actions") : forFile || makeFile || (isPatch ? t("patch") : fence[1] ? fence[1].toUpperCase() : t("code"));
         const meta = (forFile && fence[1] ? fence[1] + " · " : "") + t("nLines", lineCount);
-        out.push(`<div class="pre" data-key="${esc(key)}" data-open="${open ? 1 : 0}" data-file="${esc(forFile)}" data-new="${esc(makeFile)}" data-patch="${isPatch ? 1 : 0}"><div class="phead"><span class="tog">${open ? "▾" : "▸"}</span><span class="pname">${esc(label)}</span><span class="pmeta">${esc(meta)}</span><span class="acts">${makeFile && !isPatch ? `<button class="apply" data-create data-file="${esc(makeFile)}" title="${esc(t("createTip", makeFile))}">${t("createFile")}</button>` : S.targets.length ? (isPatch
-          ? `<button class="apply" data-apply-part data-file="${esc(forFile)}" title="${esc(t("applyPartTip"))}">${t("applyPart")}</button>`
-          : `<button data-diff data-file="${esc(forFile)}">${t("diff")}</button><button data-apply-part data-file="${esc(forFile)}" title="${esc(t("applyPartTip"))}">${t("applyPart")}</button><button class="apply" data-apply data-file="${esc(forFile)}" title="${esc(forFile || (S.targets.length === 1 ? S.targets[0].name : ""))}">${t("apply")}</button>`) : ""}<button data-copy>${t("copy")}</button></span></div><pre><code>${esc(code.join("\n"))}</code></pre></div>`);
+        out.push(`<div class="pre" data-key="${esc(key)}" data-open="${open ? 1 : 0}" data-file="${esc(forFile)}" data-new="${esc(makeFile)}" data-patch="${isPatch ? 1 : 0}" data-agent="${isAgent ? 1 : 0}"><div class="phead"><span class="tog">${open ? "▾" : "▸"}</span><span class="pname">${esc(label)}</span><span class="pmeta">${esc(meta)}</span><span class="acts">${previewItem ? proposalButtons(previewItem, "path") : ""}${makeFile && !isPatch ? `<button class="apply" data-create data-file="${esc(makeFile)}" title="${esc(t("createTip", makeFile))}">${t("createFile")}</button>` : S.targets.length && !isAgent ? (isPatch
+          ? `<button class="apply" data-apply data-file="${esc(forFile)}" title="${esc(forFile || (S.targets.length === 1 ? S.targets[0].name : ""))}">${t("apply")}</button>`
+          : `<button data-diff data-file="${esc(forFile)}">${t("diff")}</button><button class="apply" data-apply data-file="${esc(forFile)}" title="${esc(forFile || (S.targets.length === 1 ? S.targets[0].name : ""))}">${t("apply")}</button>`) : ""}<button data-copy>${t("copy")}</button></span></div><pre><code>${esc(code.join("\n"))}</code></pre></div>`);
         continue;
       }
       let m;
@@ -424,7 +437,7 @@
     sel.value = S.provider;
     const p = providerById(S.provider);
     const web = !!(p && p.web);
-    const noModel = !!(p && (p.web || p.bridge));
+    const noModel = !!(p && p.web);
     $("#modelbox").style.display = noModel ? "none" : "";
     $("#refresh").style.display = noModel ? "none" : "";
     $("#pastebtn").style.display = web ? "" : "none";
@@ -433,7 +446,8 @@
     const hasChat = !!((S.chat && S.chat.messages) || []).length;
     $("#delbtn").style.display = hasChat && !S.busy ? "" : "none";
     $("#delbtn").title = t("delChat");
-    $("#modeltxt").textContent = S.model || t("pickModel");
+    $("#modeltxt").textContent = isSiteProvider() ? siteModelLabel() : (S.model || t("pickModel"));
+    $("#refresh").title = isSiteProvider() ? (L === "pt" ? "Ler os modelos do site do Gemini" : "Read the models from the Gemini site") : REFRESH_TITLE;
     $("#modelbtn").disabled = S.busy;
     if ($("#modelpop").classList.contains("show")) renderModelList();
     $("#refresh").disabled = S.busy;
@@ -468,6 +482,36 @@
     scope.title = scope.placeholder;
     if (document.activeElement !== scope) scope.value = S.ctxScope || "";
     sel.disabled = S.busy; scope.disabled = S.busy;
+    renderSiteModel();
+  }
+
+  // With the extension, the model the Gemini page uses is chosen on the page. The extension reads the names from the
+  // page's picker, and picks one before each question. Empty means "whatever the page has selected". Until the real list
+  // is read, these are only suggestions: the page's own names replace them as soon as the user reads them.
+  const REFRESH_TITLE = $("#refresh").title;
+  const SITE_DEFAULT = "__site_default__";
+  const SITE_SUGGESTIONS = ["Rápido", "Raciocínio", "Pro"];
+  let siteModelsBusy = false, siteModelsTimer = null, siteModelsSince = 0;
+  function isSiteProvider() { const p = providerById(S.provider); return !!(p && p.bridge); }
+  function siteModelList() { return (S.siteModels && S.siteModels.length) ? S.siteModels : SITE_SUGGESTIONS; }
+  function siteModelLabel() { return S.siteModel || (L === "pt" ? "Modelo do site" : "Site model"); }
+  function renderSiteModel() {
+    if (!isSiteProvider()) return;
+    $("#refresh").classList.toggle("spin", siteModelsBusy);
+    $("#refresh").disabled = S.busy || siteModelsBusy;
+    $("#modeltxt").textContent = siteModelLabel();
+    if ($("#modelpop").classList.contains("show")) renderModelList();
+  }
+  function startSiteModels() {
+    if (siteModelsBusy) return;
+    siteModelsBusy = true; siteModelsSince = Date.now(); renderSiteModel();
+    toast(L === "pt" ? "Lendo os modelos do Gemini…" : "Reading the Gemini models…");
+    post({ op: "site-models" });
+  }
+  function stopSiteModels() {
+    siteModelsBusy = false;
+    if (siteModelsTimer) { clearInterval(siteModelsTimer); siteModelsTimer = null; }
+    renderSiteModel();
   }
 
   function renderNotice(message, isError) {
@@ -482,7 +526,7 @@
       const d = document.createElement("div"); d.textContent = lastNotice.message; d.style.userSelect = "text"; d.style.whiteSpace = "pre-wrap"; n.appendChild(d);
       const row = document.createElement("div"); row.className = "row";
       const x = document.createElement("button"); x.className = "btn"; x.textContent = t("dismiss"); x.onclick = () => { lastNotice = null; renderNotice(); }; row.appendChild(x);
-      const c = document.createElement("button"); c.className = "btn"; c.textContent = t("copy"); c.onclick = () => post({ op: "copy", text: lastNotice.message }); row.appendChild(c);
+      const c = document.createElement("button"); c.className = "btn"; c.textContent = t("copy"); c.onclick = () => copyText(lastNotice.message).then((ok) => (ok ? toast(t("copied")) : toast(t("copyFail"), "error"))); row.appendChild(c);
       n.appendChild(row);
       return;
     }
@@ -527,7 +571,7 @@
     const bring = document.createElement("button"); bring.className = "btn primary"; bring.textContent = t("bringReply");
     bring.onclick = () => post({ op: "read-reply", auto: false });
     const again = document.createElement("button"); again.className = "btn"; again.textContent = t("recopy");
-    again.onclick = () => { post({ op: "copy", text: msg.prompt }); toast(t("recopied")); };
+    again.onclick = () => copyText(msg.prompt).then((ok) => (ok ? toast(t("recopied")) : toast(t("copyFail"), "error")));
     const reopen = document.createElement("button"); reopen.className = "btn"; reopen.textContent = t("reopen");
     reopen.onclick = () => post({ op: "web-open", provider: msg.provider });
     row.append(bring, again, reopen); card.appendChild(row); wrap.appendChild(card);
@@ -538,7 +582,7 @@
   function addBlocksBar(bubble) {
     const pres = [...bubble.querySelectorAll(".pre")];
     if (pres.length < 2) return;
-    const items = S.targets.length ? pres.filter((p) => p.getAttribute("data-file") || S.targets.length === 1) : [];
+    const items = S.targets.length ? pres.filter((p) => p.getAttribute("data-agent") !== "1" && (p.getAttribute("data-file") || S.targets.length === 1)) : [];
     const bar = document.createElement("div"); bar.className = "blocksbar";
     if (items.length >= 2) {
       const all = document.createElement("button"); all.className = "btn primary"; all.setAttribute("data-applyall", "");
@@ -574,26 +618,76 @@
     return wrap;
   }
 
-  // ---------- changes proposed by the agent: nothing is written until Aplicar ----------
-  let proposalItems = [];
-  function renderProposals(m) {
-    proposalItems = m.items || [];
-    const notes = m.notes || [];
+  // ---------- changes proposed by the agent: nothing is written until the user accepts ----------
+  // The model already decided where each change goes; the user only accepts or rejects it. The proposals are part of the
+  // chat state sent by the plugin, so redrawing the chat (or reloading the panel) never loses them.
+  let previewButtonsOn = false; // only the latest answer's previews get Accept and Reject
+  const previewPathsShown = new Set(); // files whose buttons are already on a preview: the card does not repeat them
+  function proposalItems() { return (S.proposals && S.proposals.items) || []; }
+  function proposalFor(path) { return proposalItems().find((it) => it.path === path) || null; }
+  function renderProposalsCard() {
     document.querySelectorAll(".proposals").forEach((el) => el.remove());
-    if (!proposalItems.length && !notes.length) return;
+    const all_ = proposalItems();
+    const items = all_.filter((it) => !previewPathsShown.has(it.path)); // the rest is accepted right on its preview
+    const notes = (S.proposals && S.proposals.notes) || [];
+    const pendingAll = all_.filter((it) => it.status === "pending");
+    if (!items.length && !notes.length && pendingAll.length < 2) return;
+    const pt = L === "pt";
     const box = document.createElement("div");
     box.className = "proposals";
-    const title = proposalItems.length ? "Alterações propostas. Nada foi gravado ainda." : "Avisos do agente";
+    const pending = pendingAll;
+    const title = items.length || pending.length
+      ? (pending.length
+          ? (pt ? "Alterações propostas. Nada foi gravado ainda: aceite ou rejeite cada uma." : "Proposed changes. Nothing was written yet: accept or reject each one.")
+          : (pt ? "Alterações propostas" : "Proposed changes"))
+      : (pt ? "Avisos do agente" : "Agent notes");
+    const all = pending.length > 1
+      ? `<span class="pall"><button data-pall="accept">${pt ? "Aceitar todas" : "Accept all"}</button><button data-pall="reject">${pt ? "Rejeitar todas" : "Reject all"}</button></span>`
+      : "";
     box.innerHTML =
-      `<div class="ptitle">${esc(title)}</div>` +
+      `<div class="ptitle">${esc(title)}${all}</div>` +
       notes.map((n) => `<div class="pnote">${esc(n)}</div>`).join("") +
-      proposalItems.map((it) =>
-        `<div class="pitem"><span class="ppath">${esc(it.path)}</span>` +
-        `<span class="pstat">${it.created ? "novo" : "alterado"} · +${it.added} −${it.removed}</span>` +
-        `<button data-pdiff="${it.index}">Diff</button><button class="apply" data-papply="${it.index}">Aplicar</button></div>`
+      items.map((it) =>
+        `<div class="pitem" data-pitem="${it.index}"><span class="ppath">${esc(it.path)}</span>` +
+        `<span class="pstat">${it.created ? (pt ? "novo" : "new") : (pt ? "alterado" : "changed")} · +${it.added} −${it.removed}</span>` +
+        `<span class="pbtns">${proposalButtons(it, "index")}</span></div>`
       ).join("");
     $("#messages").appendChild(box);
-    scrollDown(true);
+  }
+  // Diff, Reject and Accept for a proposal; once decided, what was decided.
+  function proposalButtons(it, by) {
+    const pt = L === "pt";
+    const key0 = by === "path" ? `data-ppath="${esc(it.path)}"` : `data-pindex="${it.index}"`;
+    if (it.status === "accepted") {
+      return `<span class="pdone accepted">${pt ? "✔ Aceita" : "✔ Accepted"}</span>` +
+        (it.created ? "" : `<button data-pundo ${key0}>${pt ? "Desfazer" : "Undo"}</button>`);
+    }
+    if (it.status === "rejected") return `<span class="pdone rejected">${pt ? "✖ Rejeitada" : "✖ Rejected"}</span>`;
+    const key = by === "path" ? `data-ppath="${esc(it.path)}"` : `data-pindex="${it.index}"`;
+    return `<button data-pdiff ${key}>Diff</button><button data-preject ${key}>${pt ? "Rejeitar" : "Reject"}</button>` +
+      `<button class="apply" data-papply ${key}>${pt ? "Aceitar" : "Accept"}</button>`;
+  }
+  function markProposal(index, status) {
+    const it = proposalItems().find((x) => x.index === index);
+    if (!it) return;
+    it.status = status;
+    renderMessages();
+  }
+  function acceptProposal(index) {
+    const it = proposalItems().find((x) => x.index === index);
+    if (it && it.status === "pending") post({ op: "agent-apply", index });
+  }
+  function rejectProposal(index) {
+    const it = proposalItems().find((x) => x.index === index);
+    if (!it || it.status !== "pending") return;
+    post({ op: "agent-reject", index });
+    markProposal(index, "rejected");
+  }
+  // The proposal a clicked button refers to: by its index (card) or by its file (preview block).
+  function proposalOf(el) {
+    if (el.hasAttribute("data-pindex")) return proposalItems().find((x) => x.index === Number(el.getAttribute("data-pindex"))) || null;
+    if (el.hasAttribute("data-ppath")) return proposalFor(el.getAttribute("data-ppath"));
+    return null;
   }
 
   function renderMessages() {
@@ -605,7 +699,11 @@
       e.innerHTML = `<b>${esc(t("emptyT"))}</b>${esc(t("emptyD"))}`;
       box.appendChild(e);
     }
-    for (const m of msgs) box.appendChild(bubbleFor(m));
+    previewPathsShown.clear();
+    let lastAnswer = -1;
+    msgs.forEach((m, i) => { if (m.role === "assistant") lastAnswer = i; });
+    msgs.forEach((m, i) => { previewButtonsOn = i === lastAnswer && !streaming; box.appendChild(bubbleFor(m)); });
+    previewButtonsOn = false;
     // Instruction cards are only useful while an answer is awaited, and only the latest one.
     const lastNote = [...localMsgs].reverse().find((m) => m.role === "note");
     for (const m of localMsgs) {
@@ -619,6 +717,7 @@
       box.appendChild(wrap);
       paintStream();
     }
+    if (!streaming) renderProposalsCard();
     scrollDown(true);
   }
 
@@ -898,6 +997,8 @@
         S.chat = m.chat || { id: "", messages: [] }; S.conversations = m.conversations || [];
         S.awaiting = !!m.awaiting; S.autoCreate = !!m.autoCreate; if (m.targets) S.targets = m.targets;
         S.ctxMode = m.ctxMode || "project"; S.ctxScope = m.ctxScope || "";
+        S.siteModel = m.siteModel || ""; S.siteModels = m.siteModels || [];
+        S.proposals = m.proposals || { items: [], notes: [] };
         if (S.chat.id !== lastChatId) { localMsgs = []; lastChatId = S.chat.id; }
         if (m.busy) {
           streaming = { text: m.partial || "", thinking: m.thinking || "", provider: S.provider, model: S.model };
@@ -908,6 +1009,7 @@
         break;
       case "conversations": S.conversations = m.items || []; renderHistory(); break;
       case "started":
+        S.proposals = { items: [], notes: [] }; // the plugin dropped them too: they belonged to the previous answer
         // The user turn was accepted and saved: show it and open the answer bubble.
         if (streaming && streaming.optimistic) { streaming.optimistic = false; streaming.phase = "waiting"; }
         else {
@@ -927,12 +1029,46 @@
       case "context-status":
         if (streaming) { streaming.contextText = m.text; updateActivity(); }
         break;
-      case "proposals": renderProposals(m); break;
+      case "proposals": S.proposals = { items: m.items || [], notes: m.notes || [] }; renderMessages(); break;
+      case "warn": renderNotice(m.message, false); break;
+      case "site-models-started":
+        siteModelsTimer = setInterval(() => {
+          if (Date.now() - siteModelsSince > 60000) { stopSiteModels(); toast(L === "pt" ? "O Gemini não respondeu a tempo." : "Gemini did not answer in time.", "error"); return; }
+          post({ op: "site-models-poll", id: m.id });
+        }, 900);
+        break;
+      case "site-models-wait": break;
+      case "site-models-result":
+        stopSiteModels();
+        if (m.ok) {
+          S.siteModels = m.models || [];
+          renderSiteModel();
+          toast(L === "pt" ? `${S.siteModels.length} modelos lidos` : `${S.siteModels.length} models read`);
+        } else toast(m.message || "Error", "error");
+        break;
+      case "agent-undo-result":
+        if (m.ok) {
+          markProposal(m.index, "pending");
+          toast(m.saved === false
+            ? (L === "pt" ? `↩ ${m.path} desfeito no editor: salve com ⌘S` : `↩ ${m.path} undone in the editor: save with ⌘S`)
+            : (L === "pt" ? `↩ Desfeito e salvo: ${m.path}` : `↩ Undone and saved: ${m.path}`), m.saved === false ? "error" : "");
+        } else {
+          toast(m.message || "Error", "error");
+          renderMessages();
+        }
+        break;
+      case "copy-result": {
+        const wait = copyWaiters.get(m.id);
+        if (wait) { copyWaiters.delete(m.id); wait(!!m.ok); }
+        if (!m.ok && m.message) toast(m.message, "error");
+        break;
+      }
       case "agent-result":
         if (m.ok) {
-          toast(`✏️ Alterado: ${m.path}`);
-          const done = document.querySelector(`[data-papply="${m.index}"]`);
-          if (done) { done.textContent = "Aplicado"; done.disabled = true; }
+          toast(m.saved === false
+            ? (L === "pt" ? `✏️ ${m.path} alterado no editor, sem salvar (havia mudanças suas não salvas): salve com ⌘S` : `✏️ ${m.path} changed in the editor, not saved (it had unsaved changes of yours): save with ⌘S`)
+            : (L === "pt" ? `✏️ Alterado e salvo: ${m.path}` : `✏️ Changed and saved: ${m.path}`), m.saved === false ? "error" : "");
+          markProposal(m.index, "accepted");
         } else toast(m.message, "error");
         break;
       case "phase":
@@ -1027,7 +1163,7 @@
         if (m.ok) {
           const ti = S.targets.findIndex((f) => f.name === m.name);
           if (ti >= 0) S.targets[ti].text = m.text;
-          toast(t("applied", m.name));
+          toast(m.saved === false ? t("appliedEditor", m.name) : t("applied", m.name), m.saved === false ? "error" : "");
         }
         else if (m.confirm) {
           // The plugin held it back because it does not look like what was attached: let the user decide.
@@ -1130,6 +1266,14 @@
   function modelChoices() {
     const p = providerById(S.provider);
     const q = $("#modelq").value.trim();
+    if (p && p.bridge) {
+      // The website's own models; the first entry means "do not change the page's model".
+      const names = siteModelList().slice();
+      if (S.siteModel && !names.includes(S.siteModel)) names.unshift(S.siteModel);
+      const all = [SITE_DEFAULT, ...names];
+      const f = all.filter((m) => !q || m === SITE_DEFAULT || m.toLowerCase().includes(q.toLowerCase()));
+      return { f, q, exact: names.includes(q) };
+    }
     const all = p ? p.models.slice() : [];
     if (S.model && !all.includes(S.model)) all.unshift(S.model);
     const f = all.filter((m) => !q || m.toLowerCase().includes(q.toLowerCase()));
@@ -1141,8 +1285,11 @@
     modelActive = Math.max(0, Math.min(modelActive, f.length + (q && !exact ? 1 : 0) - 1));
     let idx = 0;
     for (const m of f) {
-      const d = document.createElement("div"); d.className = "mopt" + (m === S.model ? " cur" : "") + (idx === modelActive ? " act" : "");
-      d.textContent = m; d.dataset.model = m; list.appendChild(d); idx++;
+      const site = isSiteProvider();
+      const isCur = site ? (m === SITE_DEFAULT ? !S.siteModel : m === S.siteModel) : m === S.model;
+      const d = document.createElement("div"); d.className = "mopt" + (isCur ? " cur" : "") + (idx === modelActive ? " act" : "");
+      d.textContent = m === SITE_DEFAULT ? (L === "pt" ? "Modelo do site (o que estiver selecionado)" : "Site model (whatever is selected)") : m;
+      d.dataset.model = m; list.appendChild(d); idx++;
     }
     if (q && !exact) {
       const d = document.createElement("div"); d.className = "mopt custom" + (idx === modelActive ? " act" : "");
@@ -1159,6 +1306,12 @@
   function chooseModel(m) {
     m = (m || "").trim(); closeModelPop();
     if (!m) return;
+    if (isSiteProvider()) {
+      S.siteModel = m === SITE_DEFAULT ? "" : m;
+      $("#modeltxt").textContent = siteModelLabel();
+      post({ op: "pref", siteModel: S.siteModel });
+      return;
+    }
     S.model = m; $("#modeltxt").textContent = m; post({ op: "pref", model: m });
   }
   $("#modelbtn").addEventListener("click", () => ($("#modelpop").classList.contains("show") ? closeModelPop() : openModelPop()));
@@ -1172,7 +1325,7 @@
   });
   $("#modellist").addEventListener("mousedown", (e) => { const el = e.target.closest(".mopt"); if (el) { e.preventDefault(); chooseModel(el.dataset.model); } });
   document.addEventListener("mousedown", (e) => { if (!e.target.closest("#modelbox")) closeModelPop(); });
-  $("#refresh").addEventListener("click", () => { $("#refresh").classList.add("spin"); $("#refresh").disabled = true; refreshing = true; updateActivity(); post({ op: "models", provider: S.provider }); });
+  $("#refresh").addEventListener("click", () => { if (isSiteProvider()) { startSiteModels(); return; } $("#refresh").classList.add("spin"); $("#refresh").disabled = true; refreshing = true; updateActivity(); post({ op: "models", provider: S.provider }); });
   $("#signout").addEventListener("click", () => post({ op: "logout-google" }));
   let delTimer = null;
   $("#delbtn").addEventListener("click", () => {
@@ -1209,7 +1362,7 @@
     const all = e.target.closest("[data-applyall]");
     if (all) {
       const items = [...all.closest(".bubble").querySelectorAll(".pre")]
-        .filter((p) => p.getAttribute("data-file") || S.targets.length === 1)
+        .filter((p) => p.getAttribute("data-agent") !== "1" && (p.getAttribute("data-file") || S.targets.length === 1))
         .map((p) => ({ code: p.querySelector("code").textContent, file: p.getAttribute("data-file") || "", mode: p.getAttribute("data-patch") === "1" ? "part" : "whole" }));
       all.disabled = true; setTimeout(() => (all.disabled = false), 1500);
       toast(t("applyingAll", items.length));
@@ -1238,10 +1391,23 @@
       post({ op: "apply", mode: "part", code, file });
       return;
     }
+    const pall = e.target.closest("[data-pall]"), prj = e.target.closest("[data-preject]");
+    if (pall) {
+      const accept = pall.getAttribute("data-pall") === "accept";
+      for (const it of proposalItems().filter((x) => x.status === "pending")) (accept ? acceptProposal : rejectProposal)(it.index);
+      return;
+    }
+    if (prj) { const it = proposalOf(prj); if (it) rejectProposal(it.index); return; }
+    const pun = e.target.closest("[data-pundo]");
+    if (pun) { const it = proposalOf(pun); if (it && it.status === "accepted") { pun.disabled = true; post({ op: "agent-undo", index: it.index }); } return; }
     const pa = e.target.closest("[data-papply]"), pd = e.target.closest("[data-pdiff]");
-    if (pa) { post({ op: "agent-apply", index: Number(pa.getAttribute("data-papply")) }); return; }
+    if (pa) {
+      const it = proposalOf(pa);
+      if (it) acceptProposal(it.index); else toast(L === "pt" ? "Essa alteração não está mais disponível. Peça de novo." : "That change is no longer available. Ask again.", "error");
+      return;
+    }
     if (pd) {
-      const it = proposalItems.find((x) => x.index === Number(pd.getAttribute("data-pdiff")));
+      const it = proposalOf(pd);
       if (it) post({ op: "open-diff", left: it.old, right: it.new, leftLabel: L === "pt" ? "Atual" : "Current", rightLabel: L === "pt" ? "Proposto" : "Proposed", title: it.path, fileName: it.path });
       return;
     }
@@ -1260,10 +1426,40 @@
     const btn = e.target.closest("[data-copy]");
     if (!btn) return;
     const code = btn.closest(".pre").querySelector("code").textContent;
-    const done = () => { btn.textContent = t("copied"); setTimeout(() => (btn.textContent = t("copy")), 1200); };
-    if (navigator.clipboard) navigator.clipboard.writeText(code).then(done, () => { post({ op: "copy", text: code }); done(); });
-    else { post({ op: "copy", text: code }); done(); }
+    copyText(code).then((ok) => {
+      btn.textContent = ok ? t("copied") : t("copyFail");
+      setTimeout(() => (btn.textContent = t("copy")), ok ? 1200 : 2500);
+    });
   });
+
+  // Copy that says what really happened. The page's clipboard API is refused when the panel is not focused, then a
+  // hidden text box is selected and copied, and last the plugin copies it through the IDE (which may need the
+  // "clipboard" permission). The answer is true only when one of them worked.
+  const copyWaiters = new Map();
+  let copySeq = 0;
+  function hostCopy(text) {
+    return new Promise((resolve) => {
+      const id = ++copySeq;
+      copyWaiters.set(id, resolve);
+      post({ op: "copy", text, id });
+      setTimeout(() => { if (copyWaiters.delete(id)) resolve(false); }, 3000);
+    });
+  }
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(text); return true; }
+    } catch (_) { /* fall through */ }
+    try {
+      const box = document.createElement("textarea");
+      box.value = text; box.setAttribute("readonly", "");
+      box.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0";
+      document.body.appendChild(box); box.focus(); box.select();
+      const ok = document.execCommand("copy");
+      box.remove();
+      if (ok) return true;
+    } catch (_) { /* fall through */ }
+    return hostCopy(text);
+  }
   function setBlock(pre, open) {
     pre.setAttribute("data-open", open ? "1" : "0");
     const tog = pre.querySelector(".tog"); if (tog) tog.textContent = open ? "▾" : "▸";

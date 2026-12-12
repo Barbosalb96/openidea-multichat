@@ -47,6 +47,16 @@ const MODELS_PREFIX: &str = "multichat.v1.models.";
 const GOOGLE_REFRESH_KEY: &str = "multichat.v1.google.refresh";
 const GOOGLE_EXPIRES_KEY: &str = "multichat.v1.google.expires";
 const GOOGLE_SECRET: &str = "oauth-gemini";
+/// The question the Chrome extension is still answering (see `PendingBridge`).
+const PENDING_BRIDGE_KEY: &str = "multichat.v1.pending-bridge";
+/// How long the relay keeps a job's answer; a pending question older than this cannot be picked up again.
+const BRIDGE_JOB_TTL_MS: u64 = 30 * 60 * 1000;
+/// How long a question may wait behind another one the extension is still answering.
+const BRIDGE_QUEUE_LIMIT_MS: u64 = 10 * 60 * 1000;
+/// The changes of the last answer waiting for the user (see `SavedProposals`).
+const PROPOSALS_KEY: &str = "multichat.v1.proposals";
+/// The model names read from the Gemini page's picker the last time the user refreshed them.
+const SITE_MODELS_KEY: &str = "multichat.v1.site-models";
 
 const DEFAULT_HISTORY: usize = 50;
 /// Seconds to wait before each automatic retry when the provider is overloaded (429/5xx).
@@ -163,11 +173,15 @@ struct Prefs {
     /// A working folder inside the project ("src/Models"); empty is the whole project. Used in "project" mode.
     #[serde(default)]
     ctx_scope: String,
+    /// The model to pick on the Gemini page before each question, by the name the page shows; empty keeps whatever the
+    /// page has selected.
+    #[serde(default)]
+    site_model: String,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { provider: "web-gemini".into(), model: String::new(), ctx_mode: String::new(), ctx_scope: String::new() }
+        Self { provider: "web-gemini".into(), model: String::new(), ctx_mode: String::new(), ctx_scope: String::new(), site_model: String::new() }
     }
 }
 
@@ -392,6 +406,35 @@ fn ensure_google_token() -> Result<(), String> {
 // The bridge to the Chrome extension (a local relay at 127.0.0.1)
 
 /// One call to the relay. `Err` carries something to show the user.
+fn load_site_models() -> Vec<String> {
+    host::storage::get(SITE_MODELS_KEY).ok().flatten().and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok()).unwrap_or_default()
+}
+
+/// A model name as typed or picked in the panel: one line, no control characters, at most 60 characters.
+fn clean_site_model(raw: &str) -> String {
+    let one_line: String = raw.chars().filter(|c| !c.is_control()).collect();
+    one_line.trim().chars().take(60).collect()
+}
+
+/// What the extension read from the Gemini page's model picker: the names it offers and the one selected now. When
+/// nothing was read, the error says why in words the user can act on.
+fn parse_site_models(text: &str) -> Result<(Vec<String>, String), String> {
+    let value: Value = serde_json::from_str(text).map_err(|_| "A extensão devolveu algo que não entendi.".to_string())?;
+    let models: Vec<String> = value["modelos"]
+        .as_array()
+        .map(|list| list.iter().filter_map(Value::as_str).map(clean_site_model).filter(|m| !m.is_empty()).take(20).collect())
+        .unwrap_or_default();
+    if models.is_empty() {
+        return Err(match value["motivo"].as_str() {
+            Some("sem_seletor") => "Não achei o seletor de modelo na página do Gemini. Se o Google mudou a página, o seletor precisa de ajuste.",
+            Some("menu_vazio") => "Abri o seletor de modelo, mas não achei opções no menu.",
+            _ => "Não consegui ler os modelos da página do Gemini.",
+        }
+        .to_string());
+    }
+    Ok((models, value["atual"].as_str().map(clean_site_model).unwrap_or_default()))
+}
+
 /// The project's files as root-relative paths, without the ignored folders. Sorted.
 fn project_paths(project: &Project) -> Vec<String> {
     let root = project.root().unwrap_or_default();
@@ -411,9 +454,38 @@ fn project_paths(project: &Project) -> Vec<String> {
     out
 }
 
-fn action_path(action: &agent::Action) -> &str {
-    match action {
-        agent::Action::Read { path } | agent::Action::Write { path, .. } | agent::Action::Patch { path, .. } => path.as_str(),
+/// Where a change ended up.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Written {
+    /// On disk: the file is saved with the change.
+    Saved,
+    /// Only in the open editor, because the file had unsaved changes of the user's: it still has to be saved.
+    InEditor,
+}
+
+/// Puts a proposed change into its file, on disk. The plugin cannot save an open editor, so writing the file is the way
+/// "accepted" means saved; the IDE reloads the editor and keeps the old version in its local history. Lines that did not
+/// change are written back exactly as they were. Only when the file has unsaved changes of the user's (which the IDE
+/// refuses to overwrite) is the change made in the editor, on the changed lines only, so none of the user's work is lost.
+fn write_change(project: &Project, change: &agent::Change) -> Result<Written, Error> {
+    match project.write_file(&change.path, &change.new) {
+        Ok(()) => Ok(Written::Saved),
+        Err(Error::Invalid(_)) if !change.created => {
+            let doc = project.document(&change.path)?;
+            if doc.text != change.old {
+                return Err(Error::Stale);
+            }
+            let edits: Vec<TextEdit> = providers::minimal_hunks(&change.old, &change.new)
+                .iter()
+                .map(|h| TextEdit {
+                    range: Range::new(text::position(&doc.text, h.start), text::position(&doc.text, h.end)),
+                    text: h.replacement.clone(),
+                })
+                .collect();
+            project.apply_document_edits(&change.path, doc.version, &edits)?;
+            Ok(Written::InEditor)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -463,6 +535,8 @@ struct ActiveStream {
     bridge_job: Option<String>,
     /// The last phase the extension reported (queued, picked, abrindo, digitando, ...), so the page is told once per change.
     last_phase: String,
+    /// The last note the extension sent about this question (for example, that the model could not be changed).
+    last_note: String,
     last_poll: u64,
     poll_failures: u32,
     events: Option<sse::EventStream>,
@@ -486,7 +560,7 @@ enum Created {
 
 /// How applying one code block ended.
 enum Applied {
-    Done { name: String, text: String },
+    Done { name: String, text: String, saved: bool },
     /// Looks wrong for what was attached: needs the user's say-so. The flag says it is a short snippet offered for a
     /// whole file, which "apply all" retries as a change to just the part it refers to.
     Held(String, bool),
@@ -523,6 +597,34 @@ struct AgentRun {
     memory: context::ContextMemory,
     proposals: Vec<agent::Change>,
     applied: Vec<usize>,
+    rejected: Vec<usize>,
+    /// Actions of the last answer that could not be proposed, with the reason.
+    notes: Vec<String>,
+}
+
+/// The changes of the last answer, kept in storage. The IDE drops the plugin instance when it is idle (for example while
+/// the user reads the preview or the diff), and memory goes with it: without this the Accept buttons vanished.
+#[derive(Serialize, Deserialize, Default)]
+struct SavedProposals {
+    conv: String,
+    proposals: Vec<agent::Change>,
+    applied: Vec<usize>,
+    rejected: Vec<usize>,
+    notes: Vec<String>,
+}
+
+/// The question the extension is answering, kept in storage. A slow answer can outlast the plugin instance (the IDE
+/// drops it when idle, for example while the panel is hidden and stops polling); the relay still has the job, so the
+/// answer is picked up again instead of being lost and leaving the chat stuck.
+#[derive(Serialize, Deserialize)]
+struct PendingBridge {
+    conv: String,
+    job: String,
+    provider: String,
+    round: usize,
+    corrected: bool,
+    transcript: String,
+    started: u64,
 }
 
 /// What the workspace contributes to one question.
@@ -583,6 +685,71 @@ impl Chat {
         if self.conversation.id.is_empty() {
             self.new_conversation();
         }
+        self.restore_proposals();
+        self.restore_pending_bridge();
+    }
+
+    fn save_proposals(&self) {
+        let saved = SavedProposals {
+            conv: self.conversation.id.clone(),
+            proposals: self.agent.proposals.clone(),
+            applied: self.agent.applied.clone(),
+            rejected: self.agent.rejected.clone(),
+            notes: self.agent.notes.clone(),
+        };
+        let result = if saved.proposals.is_empty() && saved.notes.is_empty() {
+            host::storage::delete(PROPOSALS_KEY)
+        } else {
+            host::storage::set(PROPOSALS_KEY, &serde_json::to_string(&saved).unwrap_or_default())
+        };
+        if let Err(error) = result {
+            warn(&format!("multichat: saving the proposals failed: {error}"));
+        }
+    }
+
+    fn save_pending_bridge(&self, job: &str, provider: &str) {
+        let pending = PendingBridge {
+            conv: self.conversation.id.clone(),
+            job: job.to_string(),
+            provider: provider.to_string(),
+            round: self.agent.round,
+            corrected: self.agent.corrected,
+            transcript: self.agent.transcript.clone(),
+            started: now_ms(),
+        };
+        if let Err(error) = host::storage::set(PENDING_BRIDGE_KEY, &serde_json::to_string(&pending).unwrap_or_default()) {
+            warn(&format!("multichat: saving the pending question failed: {error}"));
+        }
+    }
+
+    fn clear_pending_bridge(&self) {
+        let _ = host::storage::delete(PENDING_BRIDGE_KEY);
+    }
+
+    /// Picks up a question the extension was still answering when the instance was dropped: the panel then sees the
+    /// chat busy again and polls the same job, so the answer arrives as if nothing happened.
+    fn restore_pending_bridge(&mut self) {
+        let pending = host::storage::get(PENDING_BRIDGE_KEY).ok().flatten().and_then(|raw| serde_json::from_str::<PendingBridge>(&raw).ok());
+        let Some(pending) = pending else { return };
+        if pending.conv != self.conversation.id || now_ms().saturating_sub(pending.started) > BRIDGE_JOB_TTL_MS || self.stream.is_some() {
+            return self.clear_pending_bridge();
+        }
+        host::log(LogLevel::Info, &format!("multichat: resuming bridge job {}", &pending.job[..pending.job.len().min(8)]));
+        self.agent.round = pending.round;
+        self.agent.corrected = pending.corrected;
+        self.agent.transcript = pending.transcript;
+        self.stream = Some(ActiveStream { bridge_job: Some(pending.job), provider_id: pending.provider, model: "site".into(), ..ActiveStream::default() });
+    }
+
+    /// Brings back the last answer's changes after the instance was dropped, if they belong to this conversation.
+    fn restore_proposals(&mut self) {
+        let saved = host::storage::get(PROPOSALS_KEY).ok().flatten().and_then(|raw| serde_json::from_str::<SavedProposals>(&raw).ok());
+        if let Some(saved) = saved.filter(|s| s.conv == self.conversation.id) {
+            self.agent.proposals = saved.proposals;
+            self.agent.applied = saved.applied;
+            self.agent.rejected = saved.rejected;
+            self.agent.notes = saved.notes;
+        }
     }
 
     fn new_conversation(&mut self) {
@@ -618,6 +785,9 @@ impl Chat {
             "model": self.prefs.model,
             "ctxMode": self.ctx_mode().as_str(),
             "ctxScope": self.prefs.ctx_scope,
+            "proposals": self.proposals_json(),
+            "siteModel": self.prefs.site_model,
+            "siteModels": load_site_models(),
             "conversations": load_index(),
             "chat": self.conversation,
             "busy": busy,
@@ -664,6 +834,9 @@ impl Chat {
         if let Some(mode) = msg["ctxMode"].as_str() {
             self.prefs.ctx_mode = context::Mode::parse(mode).as_str().to_string();
         }
+        if let Some(model) = msg["siteModel"].as_str() {
+            self.prefs.site_model = clean_site_model(model);
+        }
         if let Some(scope) = msg["ctxScope"].as_str() {
             match context::normalize_scope(scope) {
                 Ok(scope) => self.prefs.ctx_scope = scope,
@@ -678,6 +851,51 @@ impl Chat {
     /// How much of the project goes into a question (the panel's "Projeto / Só anexos e @ / Sem projeto" control).
     fn ctx_mode(&self) -> context::Mode {
         context::Mode::parse(&self.prefs.ctx_mode)
+    }
+
+    /// Asks the extension to read the Gemini page's model picker. The panel then polls with `site-models-poll`.
+    fn site_models_start(&mut self) {
+        let fail = |this: &Self, message: String| this.post(json!({ "op": "site-models-result", "ok": false, "message": message }));
+        match bridge_request("GET", "/ping", None) {
+            Ok(status) if status["extension"].as_bool() == Some(true) => {}
+            Ok(_) => return fail(self, "A extensão do Chrome não está conectada. Abra o Chrome com a Multi Chat Bridge ativada.".into()),
+            Err(message) => return fail(self, message),
+        }
+        match bridge_request("POST", "/ask", Some(json!({ "conv": "", "kind": "models", "newChat": false }))) {
+            Ok(v) => match v["id"].as_str().filter(|id| !id.is_empty()) {
+                Some(id) => self.post(json!({ "op": "site-models-started", "id": id })),
+                None => fail(self, "O relay não aceitou o pedido.".into()),
+            },
+            Err(message) => fail(self, message),
+        }
+    }
+
+    fn site_models_poll(&mut self, id: &str) {
+        let fail = |this: &Self, message: String| this.post(json!({ "op": "site-models-result", "ok": false, "message": message }));
+        let v = match bridge_request("GET", &format!("/result?id={id}"), None) {
+            Ok(v) => v,
+            Err(message) => return fail(self, message),
+        };
+        if let Some(error) = v["error"].as_str() {
+            return fail(self, error.to_string());
+        }
+        if v["done"].as_bool() != Some(true) {
+            return self.post(json!({ "op": "site-models-wait", "id": id }));
+        }
+        let read = v["text"].as_str().unwrap_or("");
+        match parse_site_models(read) {
+            Ok((models, current)) => {
+                if let Err(error) = host::storage::set(SITE_MODELS_KEY, &serde_json::to_string(&models).unwrap_or_default()) {
+                    warn(&format!("multichat: saving the site models failed: {error}"));
+                }
+                self.post(json!({ "op": "site-models-result", "ok": true, "models": models, "current": current }));
+            }
+            Err(message) => {
+                // What the page showed around the message box, so the picker can be found: only button labels.
+                host::log(LogLevel::Info, &format!("multichat: site models not read: {}", read.chars().take(2500).collect::<String>()));
+                fail(self, message)
+            }
+        }
     }
 
     /// The working folder, only while the whole-project mode is on.
@@ -916,10 +1134,16 @@ impl Chat {
         self.agent.round = 0;
         self.agent.proposals.clear();
         self.agent.applied.clear();
+        self.agent.rejected.clear();
+        self.agent.notes.clear();
         self.agent.transcript.clear();
+        self.save_proposals(); // a new question: the last answer's changes are gone
         self.agent.corrected = false;
         let prompt = self.bridge_prompt(&text, &files, new_chat, ctx);
-        let id = match bridge_request("POST", "/ask", Some(json!({ "conv": self.conversation.id, "text": prompt, "newChat": new_chat }))) {
+        let id = match bridge_request("POST", "/ask", Some(json!({
+            "conv": self.conversation.id, "text": prompt, "newChat": new_chat,
+            "meta": { "model": self.prefs.site_model },
+        }))) {
             Ok(v) => v["id"].as_str().unwrap_or("").to_string(),
             Err(message) => {
                 fail(self, message);
@@ -946,6 +1170,7 @@ impl Chat {
         host::log(LogLevel::Info, &format!("multichat: bridge job {} new_chat={new_chat} bytes={}", &id[..id.len().min(8)], prompt.len()));
         self.post_conversations();
         self.post(json!({ "op": "started" }));
+        self.save_pending_bridge(&id, &provider.id);
         self.stream = Some(ActiveStream {
             bridge_job: Some(id),
             provider_id: provider.id.clone(),
@@ -1089,10 +1314,12 @@ impl Chat {
         host::log(
             LogLevel::Info,
             &format!(
-                "multichat: agent: round={} actions={} errors={} decision={}",
+                "multichat: agent: round={} actions={} errors={}{} truncated={} decision={}",
                 self.agent.round,
                 parsed.actions.len(),
                 parsed.errors.len(),
+                parsed.errors.first().map(|e| format!(" [{}]", e.chars().take(160).collect::<String>())).unwrap_or_default(),
+                parsed.truncated,
                 match &decision {
                     agent::Decision::Read(_) => "read",
                     agent::Decision::Correct => "correct",
@@ -1109,6 +1336,10 @@ impl Chat {
                     let lines: Vec<String> = paths.iter().map(|p| format!("🔍 Gemini solicitou leitura de: {p}...")).collect();
                     (body, lines)
                 }),
+                agent::Decision::Correct if parsed.truncated => Some((
+                    agent::AGENT_TRUNCATED.to_string(),
+                    vec!["↻ A resposta do Gemini foi cortada no meio de uma ação. Pedindo a ação completa...".to_string()],
+                )),
                 agent::Decision::Correct => Some((
                     agent::AGENT_CORRECTION.to_string(),
                     vec!["↻ O Gemini disse que ia usar um arquivo, mas não escreveu a ação. Pedindo a ação de novo...".to_string()],
@@ -1128,6 +1359,7 @@ impl Chat {
                         // What this round said stays in the bubble and in the saved answer; the next round's text follows it.
                         self.agent.transcript.push_str(&parsed.visible);
                         self.agent.transcript.push_str("\n\n");
+                        self.save_pending_bridge(&id, &active.provider_id);
                         self.stream = Some(ActiveStream {
                             bridge_job: Some(id),
                             provider_id: active.provider_id.clone(),
@@ -1200,55 +1432,117 @@ impl Chat {
         }
     }
 
-    /// Works out each change against the file as it is now. Nothing is written here.
+    /// Works out each change against the file as it is now, several changes to one file together. Nothing is written
+    /// here. What the user's settings forbid (a folder outside the working folder, a file with secrets) is refused first.
     fn plan_changes(&self, actions: &[agent::Action], ctx: Option<&Invocation>) -> Vec<Result<agent::Change, String>> {
         let project = ctx.and_then(|c| c.project());
         let scope = self.ctx_scope().to_string();
-        actions
-            .iter()
-            .map(|action| {
-                let path = action_path(action);
-                if !context::in_scope(path, &scope) {
-                    return Err(format!("{path} fica fora da pasta de trabalho ({scope}/); não altero esse arquivo."));
-                }
-                if context::is_ignored(path) {
-                    return Err(format!("{path} fica em uma pasta que o plugin ignora; não altero esse arquivo."));
-                }
-                if context::is_sensitive(path) {
-                    return Err(format!("{path} pode ter senhas; não altero esse arquivo."));
-                }
-                let Some(project) = project.as_ref() else {
-                    return Err("Abra um projeto no OpenIDEA para aplicar alterações.".to_string());
-                };
-                current_text(project, path).and_then(|current| agent::plan_change(action, current.as_deref()))
-            })
-            .collect()
-    }
-
-    /// Shows the changes waiting for the user, after the answer, with Diff and Apply for each one.
-    fn post_proposals(&mut self, changes: &[Result<agent::Change, String>], errors: &[String]) {
-        let mut items = Vec::new();
-        let mut notes: Vec<String> = errors.to_vec();
-        self.agent.proposals.clear();
-        self.agent.applied.clear();
-        for planned in changes {
-            match planned {
-                Ok(change) => {
-                    items.push(json!({
-                        "index": self.agent.proposals.len(),
-                        "path": change.path,
-                        "created": change.created,
-                        "added": change.added,
-                        "removed": change.removed,
-                        "old": change.old,
-                        "new": change.new,
-                    }));
-                    self.agent.proposals.push(change.clone());
-                }
-                Err(message) => notes.push(message.clone()),
+        let mut refused: Vec<Result<agent::Change, String>> = Vec::new();
+        let mut allowed: Vec<agent::Action> = Vec::new();
+        for action in actions {
+            let path = action.path();
+            if !context::in_scope(path, &scope) {
+                refused.push(Err(format!("{path} fica fora da pasta de trabalho ({scope}/); não altero esse arquivo.")));
+            } else if context::is_ignored(path) {
+                refused.push(Err(format!("{path} fica em uma pasta que o plugin ignora; não altero esse arquivo.")));
+            } else if context::is_sensitive(path) {
+                refused.push(Err(format!("{path} pode ter senhas; não altero esse arquivo.")));
+            } else {
+                allowed.push(action.clone());
             }
         }
-        self.post(json!({ "op": "proposals", "items": items, "notes": notes }));
+        let mut planned = agent::plan_all(&allowed, |path| match &project {
+            Some(project) => current_text(project, path),
+            None => Err("Abra um projeto no OpenIDEA para aplicar alterações.".to_string()),
+        });
+        planned.extend(refused);
+        planned
+    }
+
+    /// Keeps the changes of the last answer for the user to accept or reject, and shows them.
+    fn post_proposals(&mut self, changes: &[Result<agent::Change, String>], errors: &[String]) {
+        self.agent.proposals.clear();
+        self.agent.applied.clear();
+        self.agent.rejected.clear();
+        self.agent.notes = errors.to_vec();
+        for planned in changes {
+            match planned {
+                Ok(change) => self.agent.proposals.push(change.clone()),
+                Err(message) => self.agent.notes.push(message.clone()),
+            }
+        }
+        self.save_proposals();
+        let mut message = self.proposals_json();
+        message["op"] = json!("proposals");
+        self.post(message);
+    }
+
+    /// The changes waiting for the user, each with its state. It is part of the chat state, so redrawing or reloading
+    /// the panel never loses the Accept buttons.
+    fn proposals_json(&self) -> Value {
+        let items: Vec<Value> = self
+            .agent
+            .proposals
+            .iter()
+            .enumerate()
+            .map(|(index, change)| {
+                let status = if self.agent.applied.contains(&index) {
+                    "accepted"
+                } else if self.agent.rejected.contains(&index) {
+                    "rejected"
+                } else {
+                    "pending"
+                };
+                json!({
+                    "index": index, "path": change.path, "created": change.created,
+                    "added": change.added, "removed": change.removed, "old": change.old, "new": change.new, "status": status,
+                })
+            })
+            .collect();
+        json!({ "items": items, "notes": self.agent.notes })
+    }
+
+    /// Puts a file back as it was before an accepted change. Only when the file is still exactly what the change left:
+    /// anything edited after it is never overwritten. A file the change created cannot be removed (the IDE gives
+    /// plugins no way to delete files), so that is refused with what to do instead.
+    fn agent_undo(&mut self, index: usize, ctx: &Invocation) {
+        let refuse = |this: &Self, message: String| this.post(json!({ "op": "agent-undo-result", "ok": false, "index": index, "message": message }));
+        let Some(change) = self.agent.proposals.get(index).cloned() else {
+            return refuse(self, "Essa alteração não existe mais.".into());
+        };
+        if !self.agent.applied.contains(&index) {
+            return refuse(self, "Essa alteração não foi aceita, então não há o que desfazer.".into());
+        }
+        if change.created {
+            return refuse(self, format!("{} foi criado por essa alteração; para desfazer, apague o arquivo no projeto.", change.path));
+        }
+        let Some(project) = ctx.project() else {
+            return refuse(self, "Abra um projeto no OpenIDEA para desfazer.".into());
+        };
+        match current_text(&project, &change.path) {
+            Ok(Some(now)) if now == change.new => {}
+            Ok(_) => {
+                return refuse(self, format!("{} mudou depois de aceito; não desfaço para não apagar o que veio depois. Use o histórico local do OpenIDEA.", change.path))
+            }
+            Err(message) => return refuse(self, message),
+        }
+        let back = agent::Change { path: change.path.clone(), old: change.new.clone(), new: change.old.clone(), created: false, added: change.removed, removed: change.added };
+        match write_change(&project, &back) {
+            Ok(written) => {
+                self.agent.applied.retain(|i| *i != index);
+                self.save_proposals();
+                host::log(LogLevel::Info, &format!("multichat: undid agent change to {}", change.path));
+                self.post(json!({ "op": "agent-undo-result", "ok": true, "index": index, "path": change.path, "saved": written == Written::Saved }));
+            }
+            Err(error) => refuse(self, format!("Não consegui desfazer {}: {error}", change.path)),
+        }
+    }
+
+    fn agent_reject(&mut self, index: usize) {
+        if index < self.agent.proposals.len() && !self.agent.applied.contains(&index) && !self.agent.rejected.contains(&index) {
+            self.agent.rejected.push(index);
+            self.save_proposals();
+        }
     }
 
     /// Applies one proposed change, if the file is still what the proposal was made from.
@@ -1272,14 +1566,17 @@ impl Chat {
             }
             Err(message) => return refuse(self, message),
         }
-        match project.write_file(&change.path, &change.new) {
-            Ok(()) => {
+        match write_change(&project, &change) {
+            Ok(written) => {
                 let _ = host::open_editor(&change.path, None);
-                host::log(LogLevel::Info, &format!("multichat: applied agent change to {}", change.path));
+                let saved = written == Written::Saved;
+                host::log(LogLevel::Info, &format!("multichat: applied agent change to {} (saved: {saved})", change.path));
                 self.agent.applied.push(index);
-                self.post(json!({ "op": "agent-result", "ok": true, "index": index, "path": change.path }));
+                self.save_proposals();
+                self.post(json!({ "op": "agent-result", "ok": true, "index": index, "path": change.path, "saved": saved }));
             }
             Err(Error::Denied(_)) => refuse(self, "Permita \"project.write\" para o Multi Chat em Settings › Plugins › Permissions.".into()),
+            Err(Error::Stale) => refuse(self, format!("{} mudou enquanto a alteração era aplicada. Tente de novo.", change.path)),
             Err(error) => refuse(self, format!("Não consegui gravar {}: {error}", change.path)),
         }
     }
@@ -1309,6 +1606,10 @@ impl Chat {
                         active.text = whole;
                     }
                 }
+                if let Some(note) = v["note"].as_str().filter(|n| !n.is_empty() && *n != active.last_note) {
+                    active.last_note = note.to_string();
+                    self.post(json!({ "op": "warn", "message": note }));
+                }
                 if let Some(phase) = v["phase"].as_str() {
                     if phase != active.last_phase {
                         active.last_phase = phase.to_string();
@@ -1322,11 +1623,24 @@ impl Chat {
                     self.post_error(error.to_string());
                     return self.finish_stream(active);
                 }
-                if v["status"].as_str() == Some("queued") && v["waitedMs"].as_u64().unwrap_or(0) > 10_000 {
+                // Queued: the extension is still answering an earlier question (a slow one, or one the panel lost track
+                // of). That is a wait, not an error, while the extension is alive; it gives up only if the extension is
+                // gone or the wait is unreasonable.
+                let waited = v["waitedMs"].as_u64().unwrap_or(0);
+                let extension_alive = v["extension"].as_bool() != Some(false);
+                if v["status"].as_str() == Some("queued") && ((waited > 10_000 && !extension_alive) || waited > BRIDGE_QUEUE_LIMIT_MS) {
                     active.error_seen = true;
-                    self.post_error("The Chrome extension did not pick up the question. Check that Chrome is open and Multi Chat Bridge is enabled.");
+                    self.post_error(if extension_alive {
+                        "The question waited too long behind an earlier one the Gemini site is still answering. Try again in a moment."
+                    } else {
+                        "The Chrome extension did not pick up the question. Check that Chrome is open and Multi Chat Bridge is enabled."
+                    });
                     let _ = bridge_request("POST", "/cancel", Some(json!({ "id": id })));
                     return self.finish_stream(active);
+                }
+                if v["status"].as_str() == Some("queued") && waited > 3_000 && active.last_phase != "fila" {
+                    active.last_phase = "fila".into();
+                    self.status("⏳ Aguardando o Gemini terminar a resposta anterior...");
                 }
                 if v["done"].as_bool() == Some(true) {
                     return self.after_bridge_answer(active, ctx);
@@ -1415,6 +1729,9 @@ impl Chat {
     }
 
     fn finish_stream(&mut self, active: ActiveStream) {
+        if active.bridge_job.is_some() {
+            self.clear_pending_bridge();
+        }
         let text = active.text.trim().to_string();
         let provider_name = find_provider(&active.provider_id).map(|p| p.name).unwrap_or_else(|| active.provider_id.clone());
         if !text.is_empty() {
@@ -1900,7 +2217,10 @@ impl Chat {
         let mut range = target.range.unwrap_or(whole);
         let mut base = target.original.clone();
         let mut whole_file = target.range.is_none();
-        let part_mode = part || has_patch_markers(code);
+        // One "Apply" for everything: a block that is only a piece of the attached file is placed where that piece
+        // belongs, instead of replacing the whole file with it. Whole-file answers still go through the minimal edit.
+        let auto_part = !part && !force && whole_file && !has_patch_markers(code) && apply_risk(&base, code, false).is_some() && locate_snippet(&base, code).is_ok();
+        let part_mode = part || has_patch_markers(code) || auto_part;
         let current = document.text_in(range).map(str::to_string);
         if current.as_deref() != Some(base.as_str()) {
             // The file is not what was attached any more (you edited it, or undid an earlier apply).
@@ -1925,10 +2245,11 @@ impl Chat {
                     locate_snippet(&base, code).map(|h| vec![h])
                 }
             };
-            let hunks = match hunks {
+            let mut hunks = match hunks {
                 Ok(h) => h,
                 Err(message) => return Applied::Failed(format!("{file_name}: {message}")),
             };
+            providers::fit_line_endings(&base, &mut hunks);
             let edits = hunks
                 .iter()
                 .map(|h| TextEdit {
@@ -1947,24 +2268,48 @@ impl Chat {
                     return Applied::Held(why.to_string(), whole_file);
                 }
             }
+            // The answer stands for the whole attached text, but only the lines that really differ are edited: the rest
+            // stays byte for byte as it is, so a model that returns the file with different spacing changes nothing else.
             let replacement = match_trailing_newline(&base, code);
-            (vec![TextEdit { range, text: replacement.clone() }], replacement)
+            let hunks = providers::minimal_hunks(&base, &replacement);
+            if hunks.is_empty() {
+                return Applied::Done { name: file_name, text: base, saved: true };
+            }
+            let edits = hunks
+                .iter()
+                .map(|h| TextEdit {
+                    range: Range::new(
+                        text::position(&document.text, region_offset + h.start),
+                        text::position(&document.text, region_offset + h.end),
+                    ),
+                    text: h.replacement.clone(),
+                })
+                .collect();
+            (edits, apply_hunks(&base, &hunks))
         };
         let replacement = new_region;
-        let result = match (&editor, &project) {
-            (Some(e), _) => e.apply_edits(document.version, &edits),
-            (None, Some(p)) => p.apply_document_edits(&rel_path, document.version, &edits),
-            (None, None) => Err(Error::NotFound("no editor".into())),
+        let start = region_offset;
+        let end = text::offset(&document.text, range.end).unwrap_or(document.text.len());
+        let mut new_doc = String::with_capacity(document.text.len() + replacement.len());
+        new_doc.push_str(&document.text[..start]);
+        new_doc.push_str(&replacement);
+        new_doc.push_str(&document.text[end..]);
+
+        // Saved on disk, like the agent's Accept: the plugin cannot save an editor, and "applied" must not mean
+        // "applied but not saved". Only a file with unsaved changes of the user's is edited in the editor instead.
+        let saved = project.as_ref().is_some_and(|p| p.write_file(&rel_path, &new_doc).is_ok());
+        let result = if saved {
+            Ok(document.version)
+        } else {
+            match (&editor, &project) {
+                (Some(e), _) => e.apply_edits(document.version, &edits),
+                (None, Some(p)) => p.apply_document_edits(&rel_path, document.version, &edits),
+                (None, None) => Err(Error::NotFound("no editor".into())),
+            }
         };
         match result {
             Ok(_) => {
                 // Next apply works on what is there now.
-                let start = region_offset;
-                let end = text::offset(&document.text, range.end).unwrap_or(document.text.len());
-                let mut new_doc = String::with_capacity(document.text.len() + replacement.len());
-                new_doc.push_str(&document.text[..start]);
-                new_doc.push_str(&replacement);
-                new_doc.push_str(&document.text[end..]);
                 let new_range = Range::new(range.start, text::position(&new_doc, start + replacement.len()));
                 self.targets[index] = Target {
                     path: target.path.clone(),
@@ -1973,9 +2318,9 @@ impl Chat {
                 };
                 host::log(
                     LogLevel::Info,
-                    &format!("multichat: applied {} change(s) to {file_name} ({} bytes in the region)", edits.len(), replacement.len()),
+                    &format!("multichat: applied {} change(s) to {file_name} ({} bytes in the region, saved: {saved})", edits.len(), replacement.len()),
                 );
-                Applied::Done { name: file_name, text: replacement }
+                Applied::Done { name: file_name, text: replacement, saved }
             }
             Err(Error::Denied(_)) => Applied::Failed("Allow \"editor.write\" for Multi Chat in Settings › Plugins › Permissions to edit files.".into()),
             Err(Error::Stale) => Applied::Failed(format!("{file_name} changed while applying. Try again.")),
@@ -2072,7 +2417,7 @@ impl Chat {
 
     fn apply_code(&mut self, code: &str, force: bool, file_hint: &str, part: bool, ctx: &Invocation) {
         match self.apply_one(code, force, file_hint, part, ctx) {
-            Applied::Done { name, text } => self.post(json!({ "op": "apply-result", "ok": true, "name": name, "text": text })),
+            Applied::Done { name, text, saved } => self.post(json!({ "op": "apply-result", "ok": true, "name": name, "text": text, "saved": saved })),
             Applied::Held(message, _) => self.post(json!({ "op": "apply-result", "ok": false, "confirm": true, "message": message })),
             Applied::Opened(message) | Applied::Failed(message) => {
                 host::log(LogLevel::Warn, &format!("multichat: apply failed: {message}"));
@@ -2104,7 +2449,7 @@ impl Chat {
         }
         for ((_, file, _), outcome) in items.iter().zip(outcomes) {
             results.push(match outcome {
-                Some(Applied::Done { name, text }) => json!({ "file": file, "status": "done", "name": name, "text": text }),
+                Some(Applied::Done { name, text, saved }) => json!({ "file": file, "status": "done", "name": name, "text": text, "saved": saved }),
                 Some(Applied::Held(message, _)) => json!({ "file": file, "status": "held", "message": message }),
                 Some(Applied::Opened(message)) | Some(Applied::Failed(message)) => json!({ "file": file, "status": "failed", "message": message }),
                 None => json!({ "file": file, "status": "failed", "message": "not applied" }),
@@ -2122,6 +2467,10 @@ impl Chat {
             "hello" => self.send_state(),
             "send" => return self.start_send(&msg, 0, Some(ctx)),
             "poll" => self.poll_stream(Some(ctx)),
+            "site-models" => self.site_models_start(),
+            "site-models-poll" => self.site_models_poll(msg["id"].as_str().unwrap_or("")),
+            "agent-undo" => self.agent_undo(msg["index"].as_u64().unwrap_or(u64::MAX) as usize, ctx),
+            "agent-reject" => self.agent_reject(msg["index"].as_u64().unwrap_or(u64::MAX) as usize),
             "agent-apply" => self.agent_apply(msg["index"].as_u64().unwrap_or(u64::MAX) as usize, ctx),
             "stop" => self.stop_stream(),
             "new" => self.new_chat(),
@@ -2187,9 +2536,24 @@ impl Chat {
                 }
             }
             "copy" => {
-                if let Some(text) = msg["text"].as_str() {
-                    let _ = host::copy_to_clipboard(text);
-                }
+                // The page waits for the answer: a copy that failed is said to have failed.
+                let id = msg["id"].clone();
+                let outcome = match msg["text"].as_str() {
+                    Some(text) => host::copy_to_clipboard(text),
+                    None => Err(Error::Invalid("nothing to copy".into())),
+                };
+                let reply = match outcome {
+                    Ok(()) => json!({ "op": "copy-result", "ok": true, "id": id }),
+                    Err(Error::Denied(_)) => json!({
+                        "op": "copy-result", "ok": false, "id": id,
+                        "message": "Permita \"clipboard\" para o Multi Chat em Settings › Plugins › Permissions para copiar."
+                    }),
+                    Err(error) => {
+                        warn(&format!("multichat: copy failed: {error}"));
+                        json!({ "op": "copy-result", "ok": false, "id": id, "message": format!("Não consegui copiar: {error}") })
+                    }
+                };
+                self.post(reply);
             }
             other => self.post_error(format!("Unknown message: {other}")),
         }
@@ -2306,3 +2670,144 @@ impl Views for Chat {
 }
 
 register_plugin!(Chat, views);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_change() -> agent::Change {
+        agent::Change { path: "src/a.php".into(), old: "a\n".into(), new: "b\n".into(), created: false, added: 1, removed: 1 }
+    }
+
+    #[test]
+    fn proposals_survive_the_plugin_instance_being_dropped() {
+        let host = openidea_plugin::mock::MockHost::install();
+        let mut chat = Chat::default();
+        chat.ensure_loaded();
+        save_chat(&chat.conversation).unwrap();
+        chat.post_proposals(&[Ok(sample_change()), Ok(agent::Change { path: "src/b.php".into(), ..sample_change() })], &["aviso".into()]);
+        chat.agent.applied.push(0);
+        chat.save_proposals();
+        chat.agent_reject(1);
+        let conv = chat.conversation.id.clone();
+        drop(chat); // what the IDE does to an idle plugin
+
+        let mut again = Chat::default();
+        again.ensure_loaded();
+        assert_eq!(again.conversation.id, conv);
+        assert_eq!(again.agent.proposals.len(), 2);
+        assert_eq!(again.agent.applied, vec![0]);
+        assert_eq!(again.agent.rejected, vec![1]);
+        assert_eq!(again.agent.notes, vec!["aviso".to_string()]);
+        // And the panel gets them with the state, with each one's status.
+        let state = again.proposals_json();
+        assert_eq!(state["items"][0]["status"], "accepted");
+        assert_eq!(state["items"][1]["status"], "rejected");
+        drop(host);
+    }
+
+    #[test]
+    fn a_question_still_being_answered_is_picked_up_again_after_the_instance_is_dropped() {
+        let _host = openidea_plugin::mock::MockHost::install();
+        let mut chat = Chat::default();
+        chat.ensure_loaded();
+        save_chat(&chat.conversation).unwrap();
+        chat.agent.round = 1;
+        chat.agent.transcript = "rodada anterior\n\n".into();
+        chat.save_pending_bridge("job-123", "gemini-bridge");
+        drop(chat); // the IDE drops an idle plugin while Gemini is still thinking
+
+        let mut again = Chat::default();
+        again.ensure_loaded();
+        let stream = again.stream.as_ref().expect("the pending question is resumed");
+        assert_eq!(stream.bridge_job.as_deref(), Some("job-123"));
+        assert_eq!(stream.provider_id, "gemini-bridge");
+        assert_eq!(again.agent.round, 1);
+        assert_eq!(again.agent.transcript, "rodada anterior\n\n");
+        // The panel is told the chat is busy, so it keeps polling.
+        assert_eq!(again.state()["busy"], true);
+    }
+
+    #[test]
+    fn a_finished_question_is_not_resumed() {
+        let _host = openidea_plugin::mock::MockHost::install();
+        let mut chat = Chat::default();
+        chat.ensure_loaded();
+        save_chat(&chat.conversation).unwrap();
+        chat.save_pending_bridge("job-1", "gemini-bridge");
+        let active = ActiveStream { bridge_job: Some("job-1".into()), provider_id: "gemini-bridge".into(), stopped: true, ..ActiveStream::default() };
+        chat.finish_stream(active);
+        drop(chat);
+
+        let mut again = Chat::default();
+        again.ensure_loaded();
+        assert!(again.stream.is_none());
+    }
+
+    #[test]
+    fn a_pending_question_of_another_conversation_or_too_old_is_dropped() {
+        let _host = openidea_plugin::mock::MockHost::install();
+        let mut chat = Chat::default();
+        chat.ensure_loaded();
+        save_chat(&chat.conversation).unwrap();
+        let old = PendingBridge {
+            conv: chat.conversation.id.clone(), job: "j".into(), provider: "p".into(), round: 0, corrected: false,
+            transcript: String::new(), started: now_ms() - BRIDGE_JOB_TTL_MS - 1,
+        };
+        host::storage::set(PENDING_BRIDGE_KEY, &serde_json::to_string(&old).unwrap()).unwrap();
+        drop(chat);
+        let mut again = Chat::default();
+        again.ensure_loaded();
+        assert!(again.stream.is_none(), "an answer the relay no longer has is not waited for");
+        assert!(host::storage::get(PENDING_BRIDGE_KEY).unwrap().is_none());
+    }
+
+    #[test]
+    fn proposals_of_another_conversation_are_not_restored() {
+        let _host = openidea_plugin::mock::MockHost::install();
+        let mut chat = Chat::default();
+        chat.ensure_loaded();
+        save_chat(&chat.conversation).unwrap();
+        chat.post_proposals(&[Ok(sample_change())], &[]);
+        chat.new_conversation();
+        save_chat(&chat.conversation).unwrap();
+        drop(chat);
+
+        let mut again = Chat::default();
+        again.ensure_loaded();
+        assert!(again.agent.proposals.is_empty());
+    }
+
+    #[test]
+    fn model_names_are_one_short_line() {
+        assert_eq!(clean_site_model("  Raciocínio \n"), "Raciocínio");
+        assert_eq!(clean_site_model("Pro\u{7}\u{0}"), "Pro");
+        assert_eq!(clean_site_model(&"x".repeat(100)).chars().count(), 60);
+        assert_eq!(clean_site_model("   "), "");
+    }
+
+    #[test]
+    fn the_models_the_extension_read_are_parsed() {
+        let text = r#"{"ok":true,"atual":"Rápido","modelos":["Rápido","Raciocínio"," Pro ",""]}"#;
+        let (models, current) = parse_site_models(text).unwrap();
+        assert_eq!(models, vec!["Rápido", "Raciocínio", "Pro"]);
+        assert_eq!(current, "Rápido");
+    }
+
+    #[test]
+    fn an_empty_read_says_why_in_plain_words() {
+        let no_picker = parse_site_models(r#"{"ok":false,"motivo":"sem_seletor","modelos":[]}"#).unwrap_err();
+        assert!(no_picker.contains("seletor de modelo"), "{no_picker}");
+        let empty_menu = parse_site_models(r#"{"ok":false,"motivo":"menu_vazio","modelos":[]}"#).unwrap_err();
+        assert!(empty_menu.contains("menu"), "{empty_menu}");
+        assert!(parse_site_models("not json").unwrap_err().contains("não entendi"));
+        assert!(parse_site_models("{}").is_err());
+    }
+
+    #[test]
+    fn a_long_list_is_cut() {
+        let names: Vec<String> = (0..40).map(|i| format!("\"m{i}\"")).collect();
+        let text = format!("{{\"modelos\":[{}]}}", names.join(","));
+        assert_eq!(parse_site_models(&text).unwrap().0.len(), 20);
+    }
+}

@@ -916,6 +916,97 @@ pub fn apply_hunks(region: &str, hunks: &[Hunk]) -> String {
     out
 }
 
+/// Give each hunk's replacement the line endings of the text it goes into (a CRLF file stays CRLF).
+pub fn fit_line_endings(base: &str, hunks: &mut [Hunk]) {
+    if base.contains("\r\n") {
+        for h in hunks.iter_mut() {
+            h.replacement = h.replacement.replace("\r\n", "\n").replace('\n', "\r\n");
+        }
+    }
+}
+
+/// A line with its byte span (terminator included) and its text without trailing whitespace, which is what is compared.
+struct SpanLine<'a> {
+    start: usize,
+    end: usize,
+    key: &'a str,
+}
+
+fn span_lines(text: &str) -> Vec<SpanLine<'_>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for chunk in text.split_inclusive('\n') {
+        out.push(SpanLine { start, end: start + chunk.len(), key: chunk.trim_end() });
+        start += chunk.len();
+    }
+    out
+}
+
+/// Largest middle section (old lines x new lines) that is compared line by line; beyond it the middle is one hunk.
+const MAX_DIFF_CELLS: usize = 4_000_000;
+
+/// "This whole text becomes that text", reduced to the hunks that really differ. Lines that are the same apart from
+/// trailing spaces and line endings are left exactly as they are in `old`, so a model that returns a whole file with
+/// small differences in spacing does not rewrite the file. Line endings and the final newline follow `old`.
+pub fn minimal_hunks(old: &str, new: &str) -> Vec<Hunk> {
+    // An empty side has no line endings or final newline to follow.
+    let new = if old.is_empty() || new.is_empty() { new.to_string() } else { match_trailing_newline(old, new) };
+    let a = span_lines(old);
+    let b = span_lines(&new);
+    let mut lo = 0;
+    while lo < a.len() && lo < b.len() && a[lo].key == b[lo].key {
+        lo += 1;
+    }
+    let (mut ea, mut eb) = (a.len(), b.len());
+    while ea > lo && eb > lo && a[ea - 1].key == b[eb - 1].key {
+        ea -= 1;
+        eb -= 1;
+    }
+    let (n, m) = (ea - lo, eb - lo);
+    // Pairs of equal lines inside the middle, from a longest common subsequence.
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    if n > 0 && m > 0 && n.saturating_mul(m) <= MAX_DIFF_CELLS {
+        let w = m + 1;
+        let mut t = vec![0u16; (n + 1) * w];
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                t[i * w + j] = if a[lo + i].key == b[lo + j].key { t[(i + 1) * w + j + 1] + 1 } else { t[(i + 1) * w + j].max(t[i * w + j + 1]) };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < n && j < m {
+            if a[lo + i].key == b[lo + j].key {
+                pairs.push((lo + i, lo + j));
+                i += 1;
+                j += 1;
+            } else if t[(i + 1) * w + j] >= t[i * w + j + 1] {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+    }
+    pairs.push((ea, eb));
+    let eol = if old.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut hunks = Vec::new();
+    let (mut ai, mut bj) = (lo, lo);
+    for (pi, pj) in pairs {
+        if pi > ai || pj > bj {
+            let start = if ai < a.len() { a[ai].start } else { old.len() };
+            let end = if pi > ai { a[pi - 1].end } else { start };
+            let mut replacement = if pj > bj { new[b[bj].start..b[pj - 1].end].to_string() } else { String::new() };
+            // Lines added after a last line that has no newline need one to start on their own line.
+            if start == old.len() && !old.is_empty() && !old.ends_with('\n') && !replacement.is_empty() {
+                replacement.insert_str(0, eol);
+            }
+            hunks.push(Hunk { start, end, replacement });
+        }
+        ai = pi + 1;
+        bj = pj + 1;
+    }
+    hunks
+}
+
 fn is_comment_or_attribute(line: &str) -> bool {
     let t = line.trim();
     t.is_empty() || t.starts_with("/**") || t.starts_with('*') || t.starts_with("*/") || t.starts_with("//") || t.starts_with('#') || t.starts_with('@')
@@ -1119,12 +1210,28 @@ pub fn looks_like_tree(body: &str) -> bool {
     body.lines().filter(|l| l.contains("├──") || l.contains("└──")).count() >= 2
 }
 
+/// Is this a diff (lines marked "+" and "-", or a unified diff header) rather than the contents of a file? A preview of a
+/// change written over the file itself destroys it.
+pub fn looks_like_diff(body: &str) -> bool {
+    let lines: Vec<&str> = body.lines().filter(|l| !l.trim().is_empty()).collect();
+    let Some(first) = lines.first() else { return false };
+    if first.starts_with("diff --git") || first.starts_with("@@ ") || (first.starts_with("--- ") && lines.get(1).is_some_and(|l| l.starts_with("+++ "))) {
+        return true;
+    }
+    let plus = lines.iter().filter(|l| l.starts_with('+')).count();
+    let minus = lines.iter().filter(|l| l.starts_with('-')).count();
+    lines.len() >= 3 && plus > 0 && minus > 0 && (plus + minus) * 10 >= lines.len() * 9
+}
+
 /// Why this block can never be the contents of `name`, whatever the user confirms; `None` when it may be. Unlike
 /// `block_fits_file`, which only asks, this is a refusal: a layout drawing written into `composer.json` does harm.
 pub fn hard_misfit(name: &str, body: &str) -> Option<String> {
     let file = name.rsplit('/').next().unwrap_or(name).to_ascii_lowercase();
     let ext = file.rsplit('.').next().unwrap_or("");
     let is_text_doc = matches!(ext, "md" | "markdown" | "txt" | "text" | "rst");
+    if looks_like_diff(body) && !is_text_doc && !matches!(ext, "diff" | "patch") {
+        return Some(format!("This block is a diff (lines starting with + and -), not the contents of {name}. Nothing was written."));
+    }
     if looks_like_tree(body) && !is_text_doc {
         return Some(format!("This block is a drawing of a directory tree, not the contents of {name}. Nothing was written."));
     }
@@ -1208,6 +1315,31 @@ mod tests {
         assert!(hard_misfit("docs/layout.txt", TREE).is_none());
     }
 
+    // What was written over UserController.php: the preview of a patch, with its "-" and "+" lines.
+    const PREVIEW_DIFF: &str = "-         $render($viewPath, $data);\n-     }\n- }\n+         $render($viewPath, $data);\n+     }\n+ \n+     protected function flash(string $key, mixed $value): void\n+     {\n+         $_SESSION['_flash'][$key] = $value;\n+     }\n+ }\n";
+
+    #[test]
+    fn a_diff_is_never_written_as_the_contents_of_a_source_file() {
+        assert!(looks_like_diff(PREVIEW_DIFF));
+        for name in ["src/Controllers/UserController.php", "main.rs", "app.js", "composer.json"] {
+            assert!(hard_misfit(name, PREVIEW_DIFF).is_some(), "{name}");
+            assert!(!block_fits_file("diff", name, PREVIEW_DIFF));
+        }
+        assert!(looks_like_diff("diff --git a/x b/x\nindex 1..2\n"));
+        assert!(looks_like_diff("--- a/x.php\n+++ b/x.php\n@@ -1 +1 @@\n-a\n+b\n"));
+        // A diff file, or documentation, may hold one.
+        assert!(hard_misfit("fix.patch", PREVIEW_DIFF).is_none());
+        assert!(hard_misfit("CHANGES.md", PREVIEW_DIFF).is_none());
+    }
+
+    #[test]
+    fn lists_and_code_with_minus_signs_are_not_diffs() {
+        assert!(!looks_like_diff("- item um\n- item dois\n- item tres\n"));
+        assert!(!looks_like_diff("services:\n  - web\n  - db\n"));
+        assert!(!looks_like_diff("<?php\n$x = -1;\n$y = $x + 2;\n-- comentario sql\nreturn $y;\n"));
+        assert!(!looks_like_diff(""));
+    }
+
     #[test]
     fn manifests_must_stay_valid_json() {
         assert!(hard_misfit("composer.json", "{\"name\": \"a/b\", \"require\": {}}").is_none());
@@ -1215,6 +1347,124 @@ mod tests {
         assert!(hard_misfit("package.json", "{\"a\": ").is_some());
         // Other JSON files may be JSONC (comments in tsconfig.json): only the manifests are strict.
         assert!(hard_misfit("tsconfig.json", "{ // comment\n \"a\": 1 }").is_none());
+    }
+
+    fn lines_numbered(n: usize) -> String {
+        (1..=n).map(|i| format!("line {i}\n")).collect()
+    }
+
+    /// The text with trailing spaces and line endings ignored, which is what `minimal_hunks` promises to preserve.
+    fn same_text(a: &str, b: &str) -> bool {
+        let norm = |t: &str| t.lines().map(|l| l.trim_end().to_string()).collect::<Vec<_>>();
+        norm(a) == norm(b)
+    }
+
+    #[test]
+    fn one_changed_line_is_one_small_hunk() {
+        let old = lines_numbered(100);
+        let new = old.replace("line 50\n", "line fifty\n");
+        let hunks = minimal_hunks(&old, &new);
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(&old[hunks[0].start..hunks[0].end], "line 50\n");
+        assert_eq!(hunks[0].replacement, "line fifty\n");
+        assert_eq!(apply_hunks(&old, &hunks), new);
+    }
+
+    #[test]
+    fn inserting_and_deleting_lines_touches_only_those_lines() {
+        let old = lines_numbered(10);
+        let inserted = old.replace("line 5\n", "line 5\nnew a\nnew b\n");
+        let hunks = minimal_hunks(&old, &inserted);
+        assert_eq!(hunks.len(), 1);
+        assert_eq!((hunks[0].start, hunks[0].end), (hunks[0].start, hunks[0].start), "a pure insertion removes nothing");
+        assert_eq!(apply_hunks(&old, &hunks), inserted);
+
+        let deleted = old.replace("line 3\nline 4\n", "");
+        let hunks = minimal_hunks(&old, &deleted);
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(&old[hunks[0].start..hunks[0].end], "line 3\nline 4\n");
+        assert_eq!(apply_hunks(&old, &hunks), deleted);
+    }
+
+    #[test]
+    fn two_far_apart_changes_are_two_hunks_and_the_middle_is_untouched() {
+        let old = lines_numbered(60);
+        let new = old.replace("line 5\n", "five\n").replace("line 55\n", "fifty-five\n");
+        let hunks = minimal_hunks(&old, &new);
+        assert_eq!(hunks.len(), 2);
+        assert_eq!(apply_hunks(&old, &hunks), new);
+    }
+
+    #[test]
+    fn spacing_noise_alone_changes_nothing() {
+        let old = "<?php\nclass A {\n    function f() {  \n        return 1;\n    }\n}\n";
+        let noisy = "<?php\r\nclass A {\r\n    function f() {\r\n        return 1;\r\n    }\r\n}";
+        assert!(minimal_hunks(old, noisy).is_empty());
+        assert!(minimal_hunks(old, old).is_empty());
+    }
+
+    #[test]
+    fn unchanged_lines_keep_their_own_text_even_when_the_model_changed_their_spacing() {
+        let old = "a  \nb\nc\t\nd\n";
+        let new = "a\nB\nc\nd\n";
+        let hunks = minimal_hunks(old, new);
+        let result = apply_hunks(old, &hunks);
+        assert_eq!(result, "a  \nB\nc\t\nd\n");
+        assert!(same_text(&result, new));
+    }
+
+    #[test]
+    fn a_crlf_file_stays_crlf() {
+        let old = "um\r\ndois\r\ntres\r\n";
+        let hunks = minimal_hunks(old, "um\ndois\nTRES\n");
+        assert_eq!(apply_hunks(old, &hunks), "um\r\ndois\r\nTRES\r\n");
+    }
+
+    #[test]
+    fn adding_after_a_last_line_without_a_newline_starts_a_new_line() {
+        let old = "a\nb";
+        let new = "a\nb\nc";
+        assert_eq!(apply_hunks(old, &minimal_hunks(old, new)), "a\nb\nc");
+        let crlf_old = "a\r\nb";
+        assert_eq!(apply_hunks(crlf_old, &minimal_hunks(crlf_old, "a\nb\nc")), "a\r\nb\r\nc");
+    }
+
+    #[test]
+    fn from_or_to_nothing() {
+        assert_eq!(apply_hunks("", &minimal_hunks("", "novo\narquivo\n")), "novo\narquivo\n");
+        assert_eq!(apply_hunks("tudo\nisto\n", &minimal_hunks("tudo\nisto\n", "")), "");
+    }
+
+    #[test]
+    fn a_moved_block_and_a_rewrite_still_give_the_right_text() {
+        let old = "a\nb\nc\nd\ne\nf\n";
+        for new in ["a\nd\ne\nb\nc\nf\n", "x\ny\nz\n", "a\nb\nc\nd\ne\nf\ng\nh\n", "f\ne\nd\nc\nb\na\n", "b\nd\nf\n"] {
+            let hunks = minimal_hunks(old, new);
+            let result = apply_hunks(old, &hunks);
+            assert!(same_text(&result, new), "{new:?} -> {result:?}");
+            // Hunks never overlap and stay in order.
+            assert!(hunks.windows(2).all(|w| w[0].end <= w[1].start));
+        }
+    }
+
+    #[test]
+    fn a_huge_change_falls_back_to_one_hunk_instead_of_a_giant_table() {
+        let old: String = (0..3000).map(|i| format!("old {i}\n")).collect();
+        let new: String = (0..3000).map(|i| format!("new {i}\n")).collect();
+        let hunks = minimal_hunks(&old, &new);
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(apply_hunks(&old, &hunks), new);
+    }
+
+    #[test]
+    fn patch_replacements_follow_the_line_endings_of_the_file() {
+        let base = "um\r\ndois\r\n";
+        let mut hunks = vec![Hunk { start: 0, end: 2, replacement: "UM\nextra".into() }];
+        fit_line_endings(base, &mut hunks);
+        assert_eq!(hunks[0].replacement, "UM\r\nextra");
+        let mut lf = vec![Hunk { start: 0, end: 2, replacement: "a\nb".into() }];
+        fit_line_endings("x\ny\n", &mut lf);
+        assert_eq!(lf[0].replacement, "a\nb");
     }
 
     #[test]

@@ -32,12 +32,12 @@ O painel é uma aba no OpenIDEA (lado direito, ou pela barra de ferramentas e pe
 - Clique em **Attach** (ou *Anexar*). O plugin pega o **arquivo aberto** ou, se houver texto selecionado, **só a seleção**.
 - Você pode anexar vários arquivos; o plugin guarda até 20 e mostra a lista de anexos antes de enviar.
 - Os anexos entram no contexto da pergunta, então você pode pedir, por exemplo, "refatore esta função" ou "explique o erro".
-- Anexar não altera nada no arquivo. Só a ação **Aplicar** mexe nele, e só quando você aperta o botão.
+- Anexar não altera nada no arquivo. Só **Aplicar** (ou **Aceitar**, no modo agente) mexe nele, e só quando você aperta o botão.
 
 ### Copiar código
 
 - Cada bloco de código da resposta tem o botão **Copiar**. Ele usa a área de transferência do sistema.
-- Se a página do painel não puder acessar a área de transferência, o plugin copia pelo próprio OpenIDEA.
+- A cópia tenta, em ordem: a área de transferência da página, a seleção de texto e, por último, o próprio OpenIDEA (que pode pedir a permissão `clipboard`). O botão só mostra *Copiado* se uma delas funcionou; se nenhuma funcionou, mostra *Não consegui copiar* e, quando falta permissão, diz qual.
 
 ### Ver o diff antes de aplicar
 
@@ -46,15 +46,15 @@ O painel é uma aba no OpenIDEA (lado direito, ou pela barra de ferramentas e pe
 
 ### Aplicar a resposta no arquivo
 
-Há três formas, todas com o arquivo anexado como alvo:
+Um único botão **Aplicar** decide sozinho como colocar o código, sempre no arquivo anexado:
 
-- **Aplicar no arquivo** (*Apply to file*): substitui o arquivo, ou a seleção anexada, pelo bloco de código. A mudança é um único passo de desfazer: use ⌘Z no editor.
-- **Aplicar no trecho** (*Apply to the part*): para mudanças pequenas em arquivos grandes. Quando a resposta traz trechos no formato `<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE`, cada trecho é procurado no arquivo atual e trocado pelo novo. Um trecho que aparece mais de uma vez não é aplicado. Um trecho de código também pode ser localizado pela assinatura da função ou classe, mesmo que o arquivo tenha mudado de lugar.
-- **Aplicar todos** (*Apply all*): aplica cada bloco da resposta no arquivo certo, na ordem. Um bloco que o plugin não consegue ligar a um arquivo anexado fica em espera; você aplica esse um a um.
+- Se a resposta traz trechos no formato `<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE`, cada trecho é procurado no arquivo atual e trocado pelo novo. Um trecho que aparece mais de uma vez não é aplicado.
+- Se o bloco é só um pedaço do arquivo (por exemplo, uma função), ele é colocado onde esse pedaço pertence, localizado pela assinatura da função ou da classe, em vez de substituir o arquivo inteiro por ele.
+- Se o bloco é o arquivo (ou a seleção) inteiro, o bloco vale como o novo conteúdo, mas **só as linhas que realmente mudaram são editadas**. As linhas iguais ficam exatamente como estavam, mesmo que o Gemini devolva o arquivo com espaços ou fim de linha diferentes, e o fim de linha do arquivo (LF ou CRLF) é mantido.
 
-Antes de aplicar, o plugin confere se o código parece mesmo ser para aquele arquivo. Mudanças suspeitas (por exemplo, um arquivo inteiro colado sobre uma seleção pequena, ou código de outro arquivo) são retidas e pedem confirmação.
+O arquivo é **salvo no disco** (o histórico local do OpenIDEA guarda a versão anterior, caso precise voltar). Se o arquivo tiver mudanças suas ainda não salvas, a alteração é feita só no editor, para não apagar o seu trabalho, e o painel avisa para salvar com ⌘S. Quando vêm vários blocos, **Aplicar todos** aplica cada um no arquivo certo, na ordem. Um bloco que o plugin não consegue ligar a um arquivo anexado fica em espera, e você aplica esse um a um.
 
-Se o arquivo mudou desde que você o anexou (você editou, ou desfez uma aplicação anterior), a aplicação de **arquivo inteiro** é recusada, com a orientação de anexar o arquivo de novo ou usar *Aplicar no trecho*, que procura o código onde ele está agora.
+Antes de aplicar, o plugin confere se o código parece mesmo ser para aquele arquivo. Mudanças suspeitas (por exemplo, um arquivo inteiro colado sobre uma seleção pequena, ou código de outro arquivo) são retidas e pedem confirmação. Se o arquivo mudou desde que você o anexou, a aplicação é recusada, com a orientação de anexar o arquivo de novo.
 
 Para o que é editado pelo plugin valem as permissões `editor.read` e `editor.write`. Nada é aplicado sem o clique no botão.
 
@@ -71,6 +71,7 @@ Para o que é editado pelo plugin valem as permissões `editor.read` e `editor.w
 - Com o provedor **Gemini — site automático (extensão)**, a pergunta é enviada à sua conversa no gemini.google.com, na conta que você já usa. Há também os provedores **Gemini, Claude e ChatGPT — site (sua conta)**, que usam o site do respectivo serviço pelo mesmo mecanismo de área de transferência descrito abaixo.
 - Na primeira pergunta o plugin abre o site em segundo plano; nas seguintes, continua a mesma conversa.
 - O plugin não lê cookies nem a sua senha. Veja a seção da ponte mais abaixo para a instalação.
+- **Modelo do site:** com a extensão, o botão de modelo do cabeçalho (o mesmo dos outros provedores) escolhe o modelo do Gemini. O botão de atualizar (↻) ao lado lê os nomes direto do seletor da página, então a lista é a que o seu Gemini oferece. Até você ler, aparecem só sugestões (Rápido, Raciocínio, Pro). Você também pode digitar um nome que não está na lista. A primeira entrada, *Modelo do site*, mantém o que estiver selecionado na página. Antes de cada pergunta, a extensão abre o seletor e escolhe o modelo, se ele já não for o atual; nomes equivalentes em outro idioma contam como o mesmo (a página em inglês mostra *Fast* onde o plugin mostra *Rápido*). Se a extensão não achar o seletor ou o modelo, a pergunta segue com o modelo da página e o painel avisa o motivo, com as opções que ela viu. Como o Google muda a página sem aviso, essa parte usa vários caminhos para achar o seletor e pode precisar de ajuste quando ele mudar. Depois de atualizar o plugin, **recarregue também a extensão** em `chrome://extensions`: é isso que carrega a versão nova da extensão e reinicia o relay.
 - Modo "site" sem extensão: o plugin abre o site, você copia a resposta e aperta **Trazer a resposta copiada** (⌘⌥V). O plugin reconhece a próxima resposta diferente que aparecer na área de transferência.
 
 ### Modo agente (Gemini pelo site)
@@ -86,12 +87,12 @@ Com o provedor do site, o plugin também envia ao Gemini o **contexto do projeto
 - **Orçamento:** no máximo 50 mil caracteres de arquivos por pergunta (`MAX_CONTEXT_CHARS`). O que passa do limite é cortado com o aviso `[... truncado ...]`, começando pelos arquivos de menor prioridade, e os arquivos deixados de fora são listados na mensagem. Arquivos maiores que 200 KB não entram.
 - **Primeira mensagem de cada conversa:** as regras do agente e o mapa completo. Nas seguintes, só o mapa (se mudou) e os arquivos novos ou alterados, porque a conversa do Gemini já tem o resto.
 
-Enquanto a resposta é preparada, o painel mostra as etapas: *🔍 Mapeando estrutura do projeto...*, *📂 Buscando e lendo arquivos relevantes: …*, *✅ Contexto pronto: N arquivos selecionados (~X chars). Enviando para o Gemini...*. Quando o Gemini pede um arquivo, aparece *🔍 Gemini solicitou leitura de: caminho...*; quando você aplica uma alteração, aparece *✏️ Alterado: caminho*.
+Enquanto a resposta é preparada, o painel mostra as etapas: *🔍 Mapeando estrutura do projeto...*, *📂 Buscando e lendo arquivos relevantes: …*, *✅ Contexto pronto: N arquivos selecionados (~X chars). Enviando para o Gemini...*. Quando o Gemini pede um arquivo, aparece *🔍 Gemini solicitou leitura de: caminho...*; quando você aceita uma alteração, aparece *✏️ Alterado e salvo: caminho*.
 
 **Você controla quanto do projeto vai.** Com o provedor do site selecionado, aparece uma barra acima da caixa de mensagem com um seletor de três modos (a escolha fica salva):
 
 - **Projeto** (padrão): tudo o que está descrito acima. Ao lado do seletor há o campo **pasta de trabalho**: com `src/Models`, o mapa mostra só essa pasta, os arquivos escolhidos por trace ou por palavra vêm só dela, e o Gemini só consegue ler e propor alterações dentro dela. Vazio é o projeto todo. Uma pasta inválida (`..`, caminho absoluto, `vendor/`) é recusada com um aviso, e nunca vira "projeto todo".
-- **Só anexos e @**: sem mapa, sem escolha automática de arquivos. Vai apenas o que você anexa ou cita com `@arquivo`. O Gemini não consegue pedir outros arquivos (cada `read_file` volta recusado com o motivo), mas pode propor alterações nos que recebeu, que continuam dependendo do seu *Aplicar*.
+- **Só anexos e @**: sem mapa, sem escolha automática de arquivos. Vai apenas o que você anexa ou cita com `@arquivo`. O Gemini não consegue pedir outros arquivos (cada `read_file` volta recusado com o motivo), mas pode propor alterações nos que recebeu, que continuam dependendo do seu *Aceitar*.
 - **Sem projeto**: só a pergunta e os anexos, como num chat comum. O modo agente fica desligado, e a resposta é mostrada como veio.
 
 Um arquivo citado com `@` vale em qualquer modo e ignora a pasta de trabalho, porque é uma escolha sua. Mudar o modo ou a pasta no meio de uma conversa funciona: o mapa é reenviado se mudou, e arquivos que o Gemini já recebeu não são repetidos.
@@ -99,25 +100,33 @@ Um arquivo citado com `@` vale em qualquer modo e ignora a pasta de trabalho, po
 **O que o Gemini pode pedir, em XML dentro da resposta:**
 
 - `read_file`: ler um arquivo que está no mapa e ainda não foi enviado. O plugin lê, devolve o conteúdo em `<tool_result>` na mesma conversa e o Gemini continua a resposta. São no máximo 5 rodadas por pergunta.
-- `write_file`: criar ou substituir um arquivo inteiro.
-- `patch_file`: trocar um trecho exato (`<search>`) por outro (`<replace>`). O trecho precisa aparecer **exatamente uma vez** no arquivo; se aparecer mais de uma vez ou não aparecer, a proposta é recusada com o motivo.
+- `write_file`: criar um arquivo novo. Em um arquivo que já existe, só as linhas diferentes viram alteração, e o conteúdo é recusado se vier abreviado (por exemplo, com `// ... resto do código`) ou se tiver menos da metade das linhas de um arquivo de 20 linhas ou mais, porque aplicar isso cortaria o arquivo.
+- `patch_file`: trocar um trecho (`<search>`) por outro (`<replace>`). Os marcadores `<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE` dos blocos de código do chat também valem aqui, porque o Gemini mistura os dois formatos. É o que o Gemini é instruído a usar em arquivo existente. O trecho é procurado por linhas inteiras, tolerando espaços no fim da linha e indentação diferente (a substituição é reindentada para o arquivo), e depois como texto dentro de uma linha. Precisa aparecer **exatamente uma vez**; se aparecer mais de uma vez ou não aparecer, a proposta é recusada com o motivo.
 
 **O que aparece no chat:** a resposta inteira, sem partes escondidas. Cada `write_file` aparece como o arquivo completo em um bloco de código, cada `patch_file` como as linhas removidas (`-`) e adicionadas (`+`), e cada `read_file` como uma linha *Leitura solicitada*. O texto das rodadas de leitura fica no mesmo chat, antes da continuação. A resposta é pedida para ficar no chat, e não no Canvas do Gemini.
 
-**Como as alterações chegam até você:** ao fim da resposta, aparece a lista *Alterações propostas. Nada foi gravado ainda.* Cada item mostra o caminho, se é novo ou alterado, e quantas linhas entram e saem. Os botões são:
+**Como as alterações chegam até você:** o Gemini lê o arquivo (pedindo com `read_file` se ainda não o recebeu), decide sozinho em que ponto cada parte entra e manda um `patch_file` para cada alteração. Você não escolhe onde colocar nada: cada arquivo alterado aparece na resposta como uma **prévia** (*Prévia: caminho*, com as linhas `-` e `+`), e os botões ficam nela, na última resposta:
 
-- **Diff:** abre o diff do IDE (atual × proposto).
-- **Aplicar:** grava o arquivo. Antes, o plugin confere se o arquivo continua igual ao que foi usado para a proposta; se mudou, recusa e pede para perguntar de novo.
+- **Diff:** abre o diff do IDE (atual × proposto). Nada é gravado.
+- **Aceitar:** um clique grava a alteração **e salva o arquivo no disco**. As linhas que não mudaram ficam exatamente como estavam, e o histórico local do OpenIDEA guarda a versão anterior. Se o arquivo tiver mudanças suas não salvas, a alteração é feita só no editor (para não perder o seu trabalho) e o painel pede para salvar com ⌘S. Antes, o plugin confere se o arquivo continua igual ao que foi usado para a proposta; se mudou, recusa e pede para perguntar de novo.
+- **Rejeitar:** descarta a alteração, sem gravar nada.
+- **Desfazer** (aparece depois de aceitar): devolve o arquivo ao conteúdo de antes, salvo no disco. Só desfaz se o arquivo ainda estiver exatamente como a alteração o deixou, para nunca apagar o que você editou depois (nesse caso, o histórico local do OpenIDEA ainda tem a versão anterior). Um arquivo **novo** não tem Desfazer, porque o OpenIDEA não deixa plugins apagarem arquivos: apague-o no projeto.
+
+Abaixo da resposta, um card só aparece para *Avisos do agente* (ações que não puderam ser propostas, com o motivo) e, quando há mais de um arquivo pendente, para **Aceitar todas** e **Rejeitar todas**. As propostas ficam no armazenamento do plugin, não só na memória: continuam lá se o painel for redesenhado ou recarregado, e também quando o OpenIDEA descarta o plugin ocioso enquanto você lê a prévia ou o diff. Valem até a próxima pergunta naquela conversa.
+
+Vários patches no mesmo arquivo viram **uma única alteração** (cada patch é planejado sobre o resultado do anterior), então aceitar é um passo só e o segundo patch nunca é julgado contra um arquivo que o primeiro já mudou.
 
 **Limites e segurança:**
 
 - Caminhos absolutos, `..`, `~`, caminhos com `\` ou `:` e qualquer coisa dentro de `.git` são recusados, tanto na leitura quanto na escrita. Arquivos em pastas ignoradas (como `node_modules`) não são lidos nem alterados.
 - O plugin só lê e grava dentro do projeto aberto (as permissões `project.read`, `project.write` e `editor.read`).
-- Uma ação malformada não derruba a resposta: ela é ignorada e o motivo aparece como aviso.
-- As propostas não sobrevivem a um reinício do plugin nem a uma troca de conversa.
-- Ainda não há "Aplicar todos" para o modo agente: cada alteração é aplicada separadamente.
+- Uma ação malformada não derruba a resposta: ela não é aplicada, aparece no chat como o Gemini escreveu e o motivo vai para os avisos.
+- As propostas sobrevivem a um reinício do plugin, mas são da última resposta daquela conversa: uma pergunta nova as substitui, e trocar de conversa as esconde.
 - Vale a ressalva da ponte: o Gemini segue o protocolo por instrução, não por uma API de funções. Ele pode não seguir o formato em algumas respostas; nesses casos a ação é reportada como aviso, não aplicada.
 - **Ação esquecida:** se o fim da resposta disser que o Gemini vai ler ou criar um arquivo (por exemplo, "vou ler o composer.json") e não houver nenhuma ação, o plugin pede a ação **uma vez**, na mesma conversa, e mostra *↻ Pedindo a ação de novo...*. Se o modelo continuar só em prosa, a resposta é mostrada como veio, sem repetir o pedido.
+- **Ação recusada ou cortada:** uma ação que o plugin não aceita (tipo desconhecido, caminho inválido, patch sem `<search>`/`<replace>`) aparece no chat exatamente como o Gemini escreveu, com o motivo em *Avisos do agente*, e o motivo também vai para o log. Se a resposta terminar no meio de uma ação (sem o `</action>`), o plugin pede a ação completa uma vez. Nomes como `create_file`, `edit_file` e `open_file` são aceitos como `write_file`, `patch_file` e `read_file`, e uma ação aberta com `<action type="write_file">` pode ser fechada com `</write_file>`.
+- **Prévia nunca é aplicada como código:** o bloco que mostra uma alteração proposta (*Prévia: caminho*, com as linhas `-` e `+`) não tem Aplicar, Diff nem Criar arquivo e não entra no *Aplicar todos*; a única forma de aplicá-la é o *Aceitar*. Além disso, nenhum caminho de escrita grava um diff (linhas marcadas com `+` e `-`) como conteúdo de um arquivo de código.
+- **Forma abreviada:** se o Gemini escrever `<read_file path="..." />`, `<write_file path="...">...</write_file>` ou `<patch_file ...>` sem o `<action type="...">` em volta, o plugin entende como a mesma ação. Um bloco de ações nunca recebe os botões de Aplicar, Diff ou Criar arquivo, mesmo que o texto antes dele cite nomes de arquivos.
 - **Diagnóstico:** cada resposta do modo agente registra uma linha no log do OpenIDEA, como `multichat: agent: round=0 actions=1 errors=0 decision=read`. A decisão é `read`, `correct`, `propose` ou `finish`. Com `actions=0` e `decision=finish` numa resposta que prometia um arquivo, o modelo ignorou o formato.
 - Enquanto a resposta chega, as ações XML aparecem como *⏳ ação do agente…*; o conteúdo completo aparece quando ela termina.
 
@@ -136,7 +145,7 @@ Um arquivo citado com `@` vale em qualquer modo e ignora a pasta de trabalho, po
 
 - Não executa comandos no terminal.
 - Não edita arquivos sem você clicar em **Aplicar** (ou ativar a criação automática de arquivos novos).
-- Não grava arquivo sem você aprovar. No modo agente do Gemini pelo site, as alterações são só **propostas** até você clicar em *Aplicar*.
+- No modo agente do Gemini pelo site, as alterações são só **propostas** até você clicar em **Aceitar**.
 - Não envia nada a um provedor que você não escolheu.
 
 ## Estrutura
@@ -146,12 +155,15 @@ Um arquivo citado com `@` vale em qualquer modo e ignora a pasta de trabalho, po
 ├── Cargo.toml / Cargo.lock      crate Rust do plugin (depende de openidea-plugin)
 ├── plugin.toml                  manifesto do plugin: id, versão, permissões, views, comandos, atalhos, segredos
 ├── src/
-│   ├── lib.rs                   lógica do plugin: conversas, histórico, ações do IDE
-│   └── providers.rs             adaptadores de cada provedor de IA (+ 37 testes unitários)
+│   ├── lib.rs                   lógica do plugin: conversas, histórico, ações do IDE, ponte e modo agente
+│   ├── providers.rs             adaptadores de cada provedor de IA, patches e diff mínimo
+│   ├── context.rs               contexto do projeto: mapa, @menções, stack trace, orçamento, segredos
+│   └── agent.rs                 modo agente: ações XML, validação, planejamento e aplicação das alterações
 ├── web/index.html               interface do painel (HTML, CSS e JS em um arquivo)
 ├── settings/general.json        páginas de configuração mostradas no OpenIDEA
 ├── icon.svg / icon-dark.svg     ícones (tema claro e escuro)
 ├── scripts/                     build, instalação, diagnóstico e desinstalação do plugin
+│   └── test-bridge.js           testes da ponte sem o Gemini (relay e nomes de modelo)
 └── bridge/                      ponte com o Gemini no site
     ├── README.md                detalhes da ponte (em inglês)
     ├── install.sh               registra o relay como "native messaging host" do Chrome
@@ -160,7 +172,8 @@ Um arquivo citado com `@` vale em qualquer modo e ignora a pasta de trabalho, po
     └── extension/               extensão do Chrome "Multi Chat Bridge"
         ├── manifest.json        MV3, permissões e URLs permitidas
         ├── background.js        service worker: fila de perguntas e comunicação com o relay
-        ├── content.js           roda em gemini.google.com: escreve, envia e lê a resposta
+        ├── content.js           roda em gemini.google.com: escreve, envia, lê a resposta e usa o seletor de modelo
+        ├── modelo.js            regras puras de nome de modelo (testadas em scripts/test-bridge.js)
         ├── popup.html / .js     janela da extensão (estado da ponte)
         └── .id                  ID público da extensão
 ```
@@ -197,6 +210,7 @@ Atalhos do plugin: `Ctrl/⌘+Alt+J` abre o painel, `Ctrl/⌘+Alt+V` traz a respo
 |---|---|
 | `scripts/setup.sh [--yes] [--bridge]` | Primeira instalação: ferramentas, build e, com `--bridge`, a ponte do Chrome |
 | `scripts/build.sh [--bump]` | Testes (`cargo test --lib`), checagem de sintaxe do JS (`node --check`), build do WASM, validação e vínculo ao OpenIDEA. `--bump` sobe a versão de correção (0.3.12 → 0.3.13) |
+| `node scripts/test-bridge.js` | Testes da ponte sem o Gemini: regras de nome de modelo e o protocolo do relay (um script faz o papel do plugin e da extensão). O `build.sh` roda junto |
 | `scripts/status.sh` | Diagnóstico somente leitura: versão, vínculo, permissões concedidas, ponte, extensão e logs |
 | `scripts/uninstall.sh` | Desvincula o plugin, remove a ponte do Chrome e desliga o início automático. Não apaga código nem conversas |
 | `bridge/install.sh [--uninstall]` | Registra (ou remove) o relay como host de mensagens nativas do Chrome |
@@ -236,10 +250,11 @@ Para conferir: `curl -H 'X-Multichat-Client: plugin' http://127.0.0.1:47831/ping
 - O **relay** (`relay.js`) guarda as perguntas e respostas em memória. Expõe `/ping`, `/ask`, `/result` e `/cancel` para o plugin, e `/hello`, `/job` e `/event` para a extensão. Escuta só em `127.0.0.1`, e o Chrome o inicia e para junto com ele (ao fechar a entrada `stdin`). Os jobs expiram em 30 minutos. O log fica em `$TMPDIR/multichat-relay.log`, com rotação de 256 KB.
 - A **extensão** tem um service worker (`background.js`) que pega a próxima pergunta do relay, abre ou reaproveita uma aba do Gemini em segundo plano, e um content script (`content.js`) que escreve a pergunta, clica em enviar e lê a resposta conforme ela chega. Ela não lê cookies nem tráfego de rede.
 - A primeira pergunta abre uma conversa no Gemini; as seguintes continuam a mesma conversa.
+- **Resposta demorada:** a pergunta em andamento fica guardada no armazenamento do plugin. Se o Gemini demorar e, nesse meio-tempo, o OpenIDEA descartar o plugin ocioso (por exemplo, com o painel escondido), o plugin retoma a mesma pergunta quando volta, e a resposta chega normalmente; o relay guarda cada resposta por 30 minutos. Uma pergunta enviada enquanto a extensão ainda termina a anterior espera na fila (*Aguardando o Gemini terminar a resposta anterior...*) em vez de falhar; ela só desiste se a extensão sumir ou depois de 10 minutos. A extensão aceita até 3 minutos para o Gemini começar, 5 minutos pensando sem escrever e 20 minutos no total, e avisa a ponte a cada 15 segundos que continua viva.
 
 **Limites:**
 
-- Depende da página do Gemini. Se o Google mudar a interface, os seletores em `content.js` (`EDITOR_SELECTORS`, `findSendButton`, `answerOf`) podem precisar de ajuste.
+- Depende da página do Gemini. Se o Google mudar a interface, os seletores em `content.js` (`SELETORES_EDITOR`, `acharBotaoEnviar`, `respostaEmMarkdown` e, para o modelo, `acharSeletorModelo`) podem precisar de ajuste. Quando a extensão não acha o seletor de modelo, ela devolve um diagnóstico dos botões da região da caixa de mensagem, que o plugin grava no log do OpenIDEA.
 - O Chrome precisa estar aberto, com a extensão ativa e uma aba do Gemini disponível.
 - Automatizar o site do Gemini pode contrariar os termos de uso do Google. Use com volume humano; para volume, use a API do Gemini.
 
@@ -248,14 +263,15 @@ Para conferir: `curl -H 'X-Multichat-Client: plugin' http://127.0.0.1:47831/ping
 ## Segurança e privacidade
 
 - **Chaves de API** ficam no Keychain do macOS (`contributes.secrets` em `plugin.toml`). O código do plugin as envia só ao provedor escolhido.
-- **Permissões** são declaradas em `plugin.toml` e concedidas pelo OpenIDEA. Além do armazenamento e do segredo, o plugin pede acesso de rede aos provedores listados, ao `127.0.0.1` e aos endpoints custom; leitura e escrita no editor e no projeto só quando você aperta *Apply*, *Create file* ou anexa algo. `scripts/status.sh` mostra o que já foi concedido.
+- **Permissões** são declaradas em `plugin.toml` e concedidas pelo OpenIDEA. Além do armazenamento e do segredo, o plugin pede acesso de rede aos provedores listados, ao `127.0.0.1` e aos endpoints custom; leitura e escrita no editor e no projeto só quando você aperta *Aplicar*, *Aceitar*, *Desfazer*, *Criar arquivo* ou anexa algo (no modo agente, o plugin também lê os arquivos que entram no contexto ou que o Gemini pede). `scripts/status.sh` mostra o que já foi concedido.
 - **Conversas** ficam só no seu computador (armazenamento do plugin).
 - **Relay**: a extensão é reconhecida pela origem `chrome-extension://…` (listada em `allowed_origins` do manifesto nativo), e o plugin precisa mandar o cabeçalho `X-Multichat-Client: plugin`. Uma página web não consegue chamar nenhum dos dois, porque o navegador recusa o preflight e não consegue forjar a origem. Qualquer processo rodando como o seu usuário ainda consegue alcançar o relay.
 
 ## Testes e checagens
 
 ```sh
-cargo test --lib        # 37 testes unitários em src/providers.rs
+cargo test --lib              # testes do plugin (providers, context, agent e o fluxo com o host simulado do SDK)
+node scripts/test-bridge.js   # regras de modelo e protocolo do relay
 node --check bridge/relay/relay.js bridge/extension/*.js
 ```
 
