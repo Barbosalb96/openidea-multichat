@@ -1647,6 +1647,17 @@ impl Chat {
                 }
             }
             Err(message) => {
+                // The relay no longer knows this job: it expired, or a relay from before the jobs were kept on disk
+                // restarted. Retrying cannot bring it back, so say it now and in plain words.
+                if message.contains("HTTP 404") {
+                    host::log(LogLevel::Warn, &format!("multichat: bridge job {} unknown to the relay", &id[..id.len().min(8)]));
+                    active.error_seen = true;
+                    self.post_error(
+                        "A ponte local reiniciou e perdeu esta pergunta (por exemplo, a extensão foi recarregada no meio da resposta). Pergunte de novo."
+                            .to_string(),
+                    );
+                    return self.finish_stream(active);
+                }
                 active.poll_failures += 1;
                 if active.poll_failures >= 8 {
                     active.error_seen = true;

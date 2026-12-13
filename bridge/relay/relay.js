@@ -21,7 +21,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path_ = require('path');
-const LOG_FILE = path_.join(os.tmpdir(), 'multichat-relay.log');
+const LOG_FILE = process.env.MULTICHAT_LOG || path_.join(os.tmpdir(), 'multichat-relay.log');
 function log(line) {
   try {
     fs.appendFileSync(LOG_FILE, `${new Date().toISOString()} ${line}\n`);
@@ -40,6 +40,64 @@ const JOB_TTL_MS = 30 * 60 * 1000;
 /** @type {Map<string, any>} */
 const jobs = new Map();
 const queue = []; // ids waiting for the extension
+
+// Chrome restarts this process whenever the extension's native port drops (the extension is reloaded, its service
+// worker restarts, Chrome restarts it). The jobs live on disk too, so a restart does not turn the plugin's next
+// /result into "unknown job": the answer that was streaming, or the question still in the queue, survives.
+const STATE_FILE = process.env.MULTICHAT_STATE || path_.join(os.tmpdir(), `multichat-relay-jobs-${PORT}.json`);
+let saveTimer = null;
+
+function saveNow() {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  try {
+    const tmp = `${STATE_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ jobs: [...jobs.values()], queue }), { mode: 0o600 });
+    fs.renameSync(tmp, STATE_FILE);
+  } catch (e) {
+    log(`could not save the jobs: ${(e && e.message) || e}`);
+  }
+}
+
+function scheduleSave() {
+  if (!saveTimer) saveTimer = setTimeout(saveNow, 250);
+}
+
+function loadState() {
+  let saved;
+  try {
+    saved = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+  } catch (e) {
+    return 0; // first start, or nothing worth keeping
+  }
+  const now = Date.now();
+  for (const job of Array.isArray(saved.jobs) ? saved.jobs : []) {
+    if (job && typeof job.id === 'string' && now - Number(job.createdAt || 0) <= JOB_TTL_MS) jobs.set(job.id, job);
+  }
+  for (const id of Array.isArray(saved.queue) ? saved.queue : []) {
+    const job = jobs.get(id);
+    if (job && job.status === 'queued' && !queue.includes(id)) queue.push(id);
+  }
+  return jobs.size;
+}
+
+// The extension asks for a new job only when it is idle (it answers one question at a time). A job still "running"
+// at that moment was lost with the extension (reloaded or restarted mid-answer): tell the plugin now, instead of
+// letting it wait for an answer that will never come.
+function failOrphans() {
+  for (const job of jobs.values()) {
+    if (job.status !== 'running') continue;
+    job.error = 'A resposta foi interrompida: a extensão do Chrome reiniciou no meio dela (por exemplo, ao ser recarregada). Pergunte de novo.';
+    job.code = 'interrompido';
+    job.phase = 'error';
+    job.status = 'done';
+    job.done = true;
+    log(`job ${job.id.slice(0, 8)} was running when the extension came back idle: marked as interrupted`);
+    scheduleSave();
+  }
+}
 let waiter = null; // a pending long-poll from the extension: {res, timer}
 let extensionSeenAt = 0;
 let extensionInfo = {};
@@ -94,6 +152,7 @@ function handOutJob() {
       job.status = 'running';
       job.phase = 'picked';
       job.startedAt = Date.now();
+      scheduleSave();
       return { id: job.id, conv: job.conv, text: job.text, newChat: job.newChat, kind: job.kind, meta: job.meta };
     }
   }
@@ -120,7 +179,14 @@ function corsFor(req) {
 
 function cleanup() {
   const now = Date.now();
-  for (const [id, job] of jobs) if (now - job.createdAt > JOB_TTL_MS) jobs.delete(id);
+  let removed = false;
+  for (const [id, job] of jobs) {
+    if (now - job.createdAt > JOB_TTL_MS) {
+      jobs.delete(id);
+      removed = true;
+    }
+  }
+  if (removed) scheduleSave();
 }
 setInterval(cleanup, 60 * 1000).unref();
 
@@ -186,6 +252,7 @@ const server = http.createServer(async (req, res) => {
         done: false,
       });
       queue.push(id);
+      scheduleSave();
       wake();
       return send(res, 200, { id });
     }
@@ -218,6 +285,7 @@ const server = http.createServer(async (req, res) => {
           job.status = 'done';
           job.done = true;
         }
+        scheduleSave();
       }
       return send(res, 200, { ok: true });
     }
@@ -234,6 +302,7 @@ const server = http.createServer(async (req, res) => {
     if (path === '/job' && (req.method === 'GET' || req.method === 'POST')) {
       if (!fromExtension(req)) return send(res, 403, { error: 'forbidden' });
       extensionSeenAt = Date.now();
+      failOrphans();
       const now = handOutJob();
       if (now) {
         log(`job ${now.id.slice(0, 8)} handed to the extension`);
@@ -285,6 +354,7 @@ const server = http.createServer(async (req, res) => {
         job.status = 'done';
         job.done = true;
       }
+      scheduleSave();
       return send(res, 200, { cancel: job.cancel }, corsFor(req));
     }
 
@@ -296,8 +366,10 @@ const server = http.createServer(async (req, res) => {
 
 server.on('error', (e) => {
   if (e.code === 'EADDRINUSE') {
-    // Another copy is already serving (Chrome started two hosts). Stay quiet and alive until Chrome closes stdin, so
-    // Chrome does not keep restarting us; the copy that holds the port does the work.
+    // Another copy is already serving (Chrome started two hosts, or the old one is still exiting). Stay alive until
+    // Chrome closes stdin, so Chrome does not keep restarting us, and take the port over as soon as it is free: the
+    // copy holding it may be on its way out, and then nobody would answer.
+    setTimeout(() => server.listen(PORT, HOST), 2000).unref();
     return;
   }
   console.error(e);
@@ -305,8 +377,15 @@ server.on('error', (e) => {
 });
 
 server.listen(PORT, HOST, () => {
+  const restored = loadState();
+  log(`relay started (pid ${process.pid}, port ${PORT}, ${restored} job(s) restored)`);
   if (process.env.MULTICHAT_DEBUG) console.error(`multichat relay on http://${HOST}:${PORT}`);
 });
+process.on('exit', () => {
+  if (saveTimer) saveNow();
+});
+process.on('SIGTERM', () => process.exit(0));
+process.on('SIGINT', () => process.exit(0));
 
 // Chrome closes our stdin when the extension goes away: leave with it. (Skipped when run by hand for testing.)
 if (!process.stdin.isTTY && !process.env.MULTICHAT_STANDALONE) {

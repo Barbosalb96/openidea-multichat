@@ -4,13 +4,16 @@ Um painel de chat único para vários modelos de IA dentro do [OpenIDEA](https:/
 
 Há também uma **ponte para o Gemini no site** (`gemini.google.com`): o plugin pode usar a sua própria conversa do Gemini, com a sua conta e o seu plano, sem chave de API.
 
-O projeto tem três partes, cada uma em uma linguagem:
+O projeto também traz o **gemfix**, um agente de linha de comando em Rust que lê os erros do `cargo check`, recorta só o código necessário e monta o pedido mínimo para a IA (veja [Agente gemfix](#agente-gemfix-corrigir-erros-do-cargo-check)). Ele está em construção: hoje faz o diagnóstico e monta o pedido, e a ligação com o Gemini vem nos próximos passos. Um resumo de tudo o que já funciona está em [VISAO-GERAL.md](VISAO-GERAL.md).
+
+O projeto tem estas partes, cada uma em uma linguagem:
 
 | Parte | Onde está | Linguagem | Para que serve |
 |---|---|---|---|
 | Plugin | `src/`, `web/`, `plugin.toml`, `settings/` | Rust (compilado para WASM) + HTML/JS | O painel de chat e os provedores dentro do OpenIDEA |
 | Relay | `bridge/relay/relay.js` | Node.js | Servidor HTTP local em `127.0.0.1:47831` que faz ponte entre o plugin e o Chrome |
 | Extensão | `bridge/extension/` | JavaScript (Chrome MV3) | Digita a pergunta no Gemini, lê a resposta e devolve ao relay |
+| Agente gemfix | `daemon/` | Rust | Lê os erros do `cargo check` e monta o pedido mínimo para a IA (em construção) |
 | Scripts | `scripts/`, `bridge/*.sh` | sh | Instalação, build, diagnóstico e desinstalação |
 
 ## O que o plugin faz
@@ -162,7 +165,19 @@ Vários patches no mesmo arquivo viram **uma única alteração** (cada patch é
 ├── web/index.html               interface do painel (HTML, CSS e JS em um arquivo)
 ├── settings/general.json        páginas de configuração mostradas no OpenIDEA
 ├── icon.svg / icon-dark.svg     ícones (tema claro e escuro)
+├── VISAO-GERAL.md               resumo de tudo o que o projeto já faz e do que falta
+├── daemon/                      agente gemfix (crate Rust independente, com Cargo.toml próprio)
+│   └── src/
+│       ├── diagnose.rs          roda o cargo check e extrai só os erros
+│       ├── slice.rs             recorta o item do erro e as assinaturas de que ele depende
+│       ├── prompt.rs            monta o pedido, agrupa erros, estima tokens, cache
+│       ├── response.rs          lê só os blocos <<<ARQUIVO>>> da resposta
+│       ├── apply.rs             troca só o item, gera o diff, faz backup e desfaz
+│       ├── verify.rs            roda o check de novo e decide se a alteração fica
+│       ├── safety.rs            allowlist de comandos, escrita só na raiz, filtro de segredos
+│       └── main.rs              comando provisório: mostra os pedidos
 ├── scripts/                     build, instalação, diagnóstico e desinstalação do plugin
+│   ├── iniciar.sh               inicia tudo: gemfix, plugin no OpenIDEA e Chrome com a ponte
 │   └── test-bridge.js           testes da ponte sem o Gemini (relay e nomes de modelo)
 └── bridge/                      ponte com o Gemini no site
     ├── README.md                detalhes da ponte (em inglês)
@@ -178,7 +193,7 @@ Vários patches no mesmo arquivo viram **uma única alteração** (cada patch é
         └── .id                  ID público da extensão
 ```
 
-Não vão para o repositório (estão no `.gitignore`): `target/` (build do Rust), `dist/` (o `plugin.wasm` gerado), `bridge/relay/host.sh` (gerado pelo `install.sh`, tem caminho local) e `bridge/extension/.key.b64` (chave privada local da extensão, que não é usada ao carregar a pasta sem compactar).
+Não vão para o repositório (estão no `.gitignore`): `target/` (build do Rust, inclusive o de `daemon/`), `dist/` (o `plugin.wasm` gerado), `bridge/relay/host.sh` (gerado pelo `install.sh`, tem caminho local) e `bridge/extension/.key.b64` (chave privada local da extensão, que não é usada ao carregar a pasta sem compactar).
 
 ## Requisitos
 
@@ -204,10 +219,94 @@ Depois, no OpenIDEA, abra **Settings › Plugins › Multi Chat › Reload from 
 
 Atalhos do plugin: `Ctrl/⌘+Alt+J` abre o painel, `Ctrl/⌘+Alt+V` traz a resposta copiada de um site, `Ctrl/⌘+Alt+N` inicia uma conversa nova.
 
+## Agente gemfix: corrigir erros do `cargo check`
+
+O `gemfix` (pasta `daemon/`) é um programa de linha de comando em Rust. A ideia é gastar o mínimo de tokens da IA: toda a análise do código é local e determinística, e só o problema mínimo vai ao Gemini. A resposta volta num formato fixo, é aplicada só no item que mudou e é verificada rodando o `cargo check` de novo.
+
+### Estado atual
+
+Ele está sendo construído por etapas. O que já funciona e tem testes:
+
+| Etapa | Módulo | O que faz |
+|---|---|---|
+| Diagnóstico | `diagnose.rs` | Roda `cargo check --message-format=json` e fica só com os erros (arquivo, linha, coluna, código, mensagem), sem duplicatas |
+| Recorte | `slice.rs` | Acha a função, o método ou o `impl` que contém o erro e junta só as assinaturas, sem corpo, do que ele usa. Se o arquivo não compila no parser, usa ±20 linhas |
+| Pedido | `prompt.rs` | Monta o pedido no template fixo, junta erros do mesmo item, nunca reenvia contexto já enviado e estima os tokens (caracteres ÷ 4) |
+| Resposta | `response.rs` | Extrai só os blocos `<<<ARQUIVO caminho="..." item="...">>> ... <<<FIM>>>` e ignora o resto |
+| Aplicação | `apply.rs` | Troca só o item devolvido, valida o código com `syn`, gera o diff e, no modo CLI, grava com backup em `target/gemfix-backup/` |
+| Verificação | `verify.rs` | Roda o check de novo: a alteração fica se os erros diminuíram e é desfeita se piorou ou não mudou (até 3 tentativas por erro) |
+| Segurança | `safety.rs` | Só executa `cargo check`, `clippy`, `test` e `fmt --check`, sem shell. Só grava em `.rs` dentro do projeto. Bloqueia arquivos e textos com segredos |
+
+**O que ainda não existe:** a conversa com o Gemini (bridge por WebSocket), o ciclo fechado e a CLI completa (`fix`, `watch`, `ask`, `status`), os ajustes da extensão e o comando no plugin. Por isso, hoje o `gemfix` **só mostra o pedido que iria ao Gemini**: não envia nada e não altera nenhum arquivo. O `apply` e o `verify` existem como biblioteca, ainda não ligados ao comando.
+
+### Instalar
+
+Precisa só do Rust (`rustup`). Não precisa do OpenIDEA, do Node nem do Chrome para usar o `gemfix`.
+
+```sh
+git clone https://github.com/Barbosalb96/openidea-multichat.git
+cd openidea-multichat/daemon
+cargo build --release        # gera daemon/target/release/gemfix
+cargo test                   # 63 testes; alguns rodam o cargo de verdade num projeto temporário
+```
+
+Para usar o modo clippy no futuro, instale o componente: `rustup component add clippy`.
+
+### Usar
+
+```sh
+# dentro de daemon/
+cargo run --release -- /caminho/do/projeto-rust
+
+# ou, se compilou: daemon/target/release/gemfix /caminho/do/projeto-rust
+# sem argumento, usa a pasta atual
+```
+
+Saída de exemplo, num projeto com dois erros na mesma função:
+
+```
+2 erro(s) em 1 pedido(s)
+### pedido 1 (~232 tokens)
+Você corrige código Rust. Responda SOMENTE no formato indicado.
+
+ERROS (cargo check):
+E0308 mismatched types: expected `i32`, found `f64`
+em src/main.rs:6:18
+...
+TRECHO (linhas 4-8 de src/main.rs):
+fn main() { ... }
+
+CONTEXTO (somente assinaturas):
+pub struct Ponto { pub x: f64, pub y: f64 }
+impl Ponto { ... }
+```
+
+Você pode colar esse pedido no Gemini e conferir a resposta no formato `<<<ARQUIVO ...>>>`. Esse passo manual é o que o bridge vai automatizar.
+
+### Iniciar tudo de uma vez
+
+```sh
+scripts/iniciar.sh                      # testa e compila o gemfix, atualiza o plugin e abre o Chrome com a ponte
+scripts/iniciar.sh ~/meu-projeto-rust   # o mesmo e, no fim, mostra os pedidos do gemfix para esse projeto
+scripts/iniciar.sh --sem-plugin         # não recompila nem revincula o plugin
+scripts/iniciar.sh --sem-chrome         # não abre o Chrome nem espera a ponte
+```
+
+O script pode ser rodado várias vezes: o que já está de pé é só conferido. As partes do plugin e do Chrome exigem a instalação descrita acima (`scripts/setup.sh --bridge`).
+
+### Segurança do agente
+
+- Só executa comandos de uma lista fixa, com argumentos separados e sem shell. Nunca executa algo que venha da resposta da IA.
+- Só grava arquivos `.rs` dentro da raiz do projeto: caminhos com `..`, caminhos absolutos e symlinks que apontam para fora são recusados.
+- Arquivos como `.env`, chaves e `credentials*` nunca são lidos para a IA nem alterados, e trechos com chaves de API ou senhas em texto são bloqueados.
+- Antes de gravar, guarda uma cópia em `target/gemfix-backup/`. Se a alteração não melhora o `cargo check`, ela é desfeita. Um arquivo que você editou depois da alteração nunca é sobrescrito no desfazer.
+- Modos de aprovação: `dry-run` só mostra o diff, `confirm` pergunta e `auto` só aplica em pastas da lista permitida.
+
 ## Scripts
 
 | Script | O que faz |
 |---|---|
+| `scripts/iniciar.sh [projeto] [--sem-plugin] [--sem-chrome]` | Inicia tudo: compila o gemfix, atualiza o plugin, abre o Chrome e espera a ponte. Com um projeto, mostra os pedidos do gemfix |
 | `scripts/setup.sh [--yes] [--bridge]` | Primeira instalação: ferramentas, build e, com `--bridge`, a ponte do Chrome |
 | `scripts/build.sh [--bump]` | Testes (`cargo test --lib`), checagem de sintaxe do JS (`node --check`), build do WASM, validação e vínculo ao OpenIDEA. `--bump` sobe a versão de correção (0.3.12 → 0.3.13) |
 | `node scripts/test-bridge.js` | Testes da ponte sem o Gemini: regras de nome de modelo e o protocolo do relay (um script faz o papel do plugin e da extensão). O `build.sh` roda junto |
@@ -247,7 +346,7 @@ Para conferir: `curl -H 'X-Multichat-Client: plugin' http://127.0.0.1:47831/ping
 
 **Como funciona por dentro:**
 
-- O **relay** (`relay.js`) guarda as perguntas e respostas em memória. Expõe `/ping`, `/ask`, `/result` e `/cancel` para o plugin, e `/hello`, `/job` e `/event` para a extensão. Escuta só em `127.0.0.1`, e o Chrome o inicia e para junto com ele (ao fechar a entrada `stdin`). Os jobs expiram em 30 minutos. O log fica em `$TMPDIR/multichat-relay.log`, com rotação de 256 KB.
+- O **relay** (`relay.js`) guarda as perguntas e respostas em memória e também em `$TMPDIR/multichat-relay-jobs-47831.json` (só o seu usuário lê), para que um reinício do relay não perca a resposta em andamento nem a fila. Se a extensão reinicia no meio de uma resposta, o relay percebe quando ela pede o próximo job e devolve ao plugin o erro *A resposta foi interrompida... Pergunte de novo.* Expõe `/ping`, `/ask`, `/result` e `/cancel` para o plugin, e `/hello`, `/job` e `/event` para a extensão. Escuta só em `127.0.0.1`, e o Chrome o inicia e para junto com ele (ao fechar a entrada `stdin`). Os jobs expiram em 30 minutos. O log fica em `$TMPDIR/multichat-relay.log`, com rotação de 256 KB.
 - A **extensão** tem um service worker (`background.js`) que pega a próxima pergunta do relay, abre ou reaproveita uma aba do Gemini em segundo plano, e um content script (`content.js`) que escreve a pergunta, clica em enviar e lê a resposta conforme ela chega. Ela não lê cookies nem tráfego de rede.
 - A primeira pergunta abre uma conversa no Gemini; as seguintes continuam a mesma conversa.
 - **Resposta demorada:** a pergunta em andamento fica guardada no armazenamento do plugin. Se o Gemini demorar e, nesse meio-tempo, o OpenIDEA descartar o plugin ocioso (por exemplo, com o painel escondido), o plugin retoma a mesma pergunta quando volta, e a resposta chega normalmente; o relay guarda cada resposta por 30 minutos. Uma pergunta enviada enquanto a extensão ainda termina a anterior espera na fila (*Aguardando o Gemini terminar a resposta anterior...*) em vez de falhar; ela só desiste se a extensão sumir ou depois de 10 minutos. A extensão aceita até 3 minutos para o Gemini começar, 5 minutos pensando sem escrever e 20 minutos no total, e avisa a ponte a cada 15 segundos que continua viva.
@@ -271,6 +370,7 @@ Para conferir: `curl -H 'X-Multichat-Client: plugin' http://127.0.0.1:47831/ping
 
 ```sh
 cargo test --lib              # testes do plugin (providers, context, agent e o fluxo com o host simulado do SDK)
+(cd daemon && cargo test)     # testes do agente gemfix
 node scripts/test-bridge.js   # regras de modelo e protocolo do relay
 node --check bridge/relay/relay.js bridge/extension/*.js
 ```

@@ -1,0 +1,27 @@
+[package]
+name = "gemfix"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Agente local que corrige erros do cargo check usando o Gemini web, com análise de código local e determinística"
+
+# Crate independente: não faz parte do workspace do plugin na raiz.
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "gemfix"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+similar = "2"
+
+[dev-dependencies]
+tempfile = "3"

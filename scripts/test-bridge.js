@@ -9,6 +9,8 @@ const assert = require('assert');
 const http = require('http');
 const path = require('path');
 const { spawn } = require('child_process');
+const fs = require('fs');
+const os = require('os');
 
 const raiz = path.join(__dirname, '..');
 const modelo = require(path.join(raiz, 'bridge/extension/modelo.js'));
@@ -74,6 +76,31 @@ caso('mesmoModelo só aceita o mesmo nome, nunca "contém"', () => {
 // ------------------------------------------------------------------------------------------------ protocolo do relay
 
 const PORTA = 47900 + Math.floor(Math.random() * 90);
+// Log e jobs do relay de teste ficam numa pasta própria: nada se mistura com a ponte de verdade.
+const PASTA_TESTE = fs.mkdtempSync(path.join(os.tmpdir(), 'multichat-teste-'));
+let relay = null;
+
+function iniciarRelay() {
+  relay = spawn(process.execPath, [path.join(raiz, 'bridge/relay/relay.js')], {
+    env: {
+      ...process.env,
+      MULTICHAT_PORT: String(PORTA),
+      MULTICHAT_STANDALONE: '1',
+      MULTICHAT_LOG: path.join(PASTA_TESTE, 'relay.log'),
+      MULTICHAT_STATE: path.join(PASTA_TESTE, 'jobs.json'),
+    },
+    stdio: 'ignore',
+  });
+  return esperarRelay();
+}
+
+function pararRelay() {
+  return new Promise((resolve) => {
+    if (!relay || relay.exitCode !== null) return resolve();
+    relay.once('exit', resolve);
+    relay.kill('SIGTERM');
+  });
+}
 
 function pedir(metodo, caminho, { corpo, cabecalhos } = {}) {
   return new Promise((resolve, reject) => {
@@ -191,16 +218,50 @@ caso('relay: uma página da web não consegue usar a ponte', async () => {
   assert.strictEqual(deSite.status, 403);
 });
 
+caso('relay: um job que estava "rodando" quando a extensão volta ociosa é dado como interrompido', async () => {
+  const perdida = await plugin('POST', '/ask', { conv: 'c7', text: 'pergunta longa' });
+  const pega = await extensao('POST', '/job', {});
+  assert.strictEqual(pega.json.id, perdida.json.id);
+  // A extensão foi recarregada no meio da resposta: o worker novo pede outro job.
+  const vazio = await extensao('POST', '/job', {});
+  assert.strictEqual(vazio.status, 204);
+  const r = await plugin('GET', `/result?id=${perdida.json.id}`);
+  assert.strictEqual(r.json.done, true);
+  assert.ok(r.json.error.startsWith('A resposta foi interrompida'), r.json.error);
+});
+
+caso('relay: reiniciar o relay não perde a resposta em andamento nem a fila', async () => {
+  const andando = await plugin('POST', '/ask', { conv: 'c8', text: 'primeira' });
+  const naFila = await plugin('POST', '/ask', { conv: 'c8', text: 'segunda' });
+  const pega = await extensao('POST', '/job', {});
+  assert.strictEqual(pega.json.id, andando.json.id);
+  await extensao('POST', '/event', { id: andando.json.id, type: 'text', text: 'metade da resp' });
+
+  // O Chrome derruba e sobe o host de novo (é o que gerava "HTTP 404: unknown job").
+  await pararRelay();
+  await iniciarRelay();
+
+  const durante = await plugin('GET', `/result?id=${andando.json.id}`);
+  assert.strictEqual(durante.status, 200, 'o job continua conhecido depois do reinício');
+  assert.strictEqual(durante.json.text, 'metade da resp');
+  assert.strictEqual(durante.json.done, false);
+  // A extensão que estava respondendo continua mandando eventos para o mesmo id.
+  await extensao('POST', '/event', { id: andando.json.id, type: 'done', text: 'metade da resposta, inteira' });
+  const fim = await plugin('GET', `/result?id=${andando.json.id}`);
+  assert.strictEqual(fim.json.text, 'metade da resposta, inteira');
+  assert.strictEqual(fim.json.done, true);
+  // A pergunta que estava na fila é entregue depois.
+  const proxima = await extensao('POST', '/job', {});
+  assert.strictEqual(proxima.json.id, naFila.json.id);
+  await extensao('POST', '/event', { id: naFila.json.id, type: 'done', text: 'ok' });
+});
+
 // ------------------------------------------------------------------------------------------------ execução
 
 (async () => {
-  const relay = spawn(process.execPath, [path.join(raiz, 'bridge/relay/relay.js')], {
-    env: { ...process.env, MULTICHAT_PORT: String(PORTA), MULTICHAT_STANDALONE: '1' },
-    stdio: 'ignore',
-  });
   let falhas = 0;
   try {
-    await esperarRelay();
+    await iniciarRelay();
     for (const [nome, fn] of casos) {
       try {
         await fn();
@@ -212,7 +273,8 @@ caso('relay: uma página da web não consegue usar a ponte', async () => {
       }
     }
   } finally {
-    relay.kill();
+    await pararRelay();
+    fs.rmSync(PASTA_TESTE, { recursive: true, force: true });
   }
   console.log(`\n${passou} de ${casos.length} testes da ponte passaram`);
   process.exit(falhas ? 1 : 0);
