@@ -9,6 +9,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const net = require('net');
 const vm = require('vm');
 const { spawn } = require('child_process');
 
@@ -30,6 +31,7 @@ fs.writeFileSync(config, JSON.stringify({ port: PORTA, token: TOKEN, ask_timeout
 function criarExtensao({ token = TOKEN, porta = PORTA } = {}) {
   const chamadas = [];
   const status = [];
+  const sockets = [];
   const sandbox = {
     self: null,
     console,
@@ -40,7 +42,14 @@ function criarExtensao({ token = TOKEN, porta = PORTA } = {}) {
     Math,
     Map,
     Promise,
-    WebSocket,
+    // Conta os WebSockets abertos: com o gemfix fechado, não deve haver nenhum (cada um que falha vira erro no Chrome).
+    WebSocket: class extends WebSocket {
+      constructor(url) {
+        super(url);
+        sockets.push(url);
+      }
+    },
+    fetch,
     encodeURIComponent,
     chrome: {
       storage: {
@@ -72,7 +81,7 @@ function criarExtensao({ token = TOKEN, porta = PORTA } = {}) {
   vm.runInContext(fs.readFileSync(path.join(raiz, 'bridge/extension/gemfix.js'), 'utf8'), sandbox, { filename: 'gemfix.js' });
   // `const` do script não vira propriedade do sandbox: pega o estado pelo nome.
   sandbox.gf = vm.runInContext('gf', sandbox);
-  return { sandbox, chamadas, status };
+  return { sandbox, chamadas, status, sockets };
 }
 
 // ------------------------------------------------------------------------------------------ o gemfix, de verdade
@@ -153,6 +162,19 @@ caso('token errado: o gemfix nunca vê a extensão', async () => {
   });
   assert.ok(proc.includes('aguardando a extensão'), proc);
   assert.strictEqual(chamadas.length, 0);
+  sandbox.gfParar();
+});
+
+caso('gemfix fechado: a extensão confere a porta com /ping e não abre WebSocket (que viraria erro no chrome://extensions)', async () => {
+  const fechada = net.createServer();
+  await new Promise((r) => fechada.listen(0, '127.0.0.1', r));
+  const porta = fechada.address().port;
+  await new Promise((r) => fechada.close(r));
+  const { sandbox, status, sockets } = criarExtensao({ porta });
+  await sandbox.gfIniciar();
+  await new Promise((r) => setTimeout(r, 1500)); // passa da primeira nova tentativa (1 s)
+  assert.deepStrictEqual(sockets, []);
+  assert.ok(status.some((s) => s.gemfix === 'desconectado' && String(s.gemfixDetalhe).includes('não está aberto')), JSON.stringify(status));
   sandbox.gfParar();
 });
 

@@ -358,7 +358,46 @@ fn check_request(req: &Request, token: &str) -> Result<(), ErrorResponse> {
     Ok(())
 }
 
-async fn serve_connection(inner: Arc<Inner>, stream: TcpStream) {
+/// `GET /ping` em HTTP comum: responde 204 e fecha. A extensão confere a porta assim antes de abrir o WebSocket, porque
+/// um WebSocket que falha (gemfix fechado) vira um erro na página chrome://extensions a cada tentativa, e um `fetch`
+/// que falha, não. Devolve `true` se era o ping (a conexão já foi respondida).
+async fn answer_ping(stream: &mut TcpStream) -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    const PING: &[u8] = b"GET /ping";
+    let mut head = [0u8; PING.len()];
+    let deadline = Instant::now() + Duration::from_secs(2);
+    // `peek` não consome: se não for o ping, o handshake do WebSocket lê tudo desde o começo.
+    loop {
+        let n = match tokio::time::timeout(deadline.saturating_duration_since(Instant::now()), stream.peek(&mut head)).await {
+            Ok(Ok(n)) => n,
+            _ => return false,
+        };
+        if n == 0 || !PING.starts_with(&head[..n]) {
+            return false;
+        }
+        if n == PING.len() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // Lê o pedido inteiro antes de responder: fechar com bytes não lidos manda RST, e o navegador veria erro.
+    let mut request = Vec::new();
+    let mut buf = [0u8; 1024];
+    while !request.windows(4).any(|w| w == b"\r\n\r\n") && request.len() < 8192 {
+        match tokio::time::timeout(deadline.saturating_duration_since(Instant::now()), stream.read(&mut buf)).await {
+            Ok(Ok(n)) if n > 0 => request.extend_from_slice(&buf[..n]),
+            _ => return true,
+        }
+    }
+    let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+    let _ = stream.shutdown().await;
+    true
+}
+
+async fn serve_connection(inner: Arc<Inner>, mut stream: TcpStream) {
+    if answer_ping(&mut stream).await {
+        return;
+    }
     inner.attempts.fetch_add(1, Ordering::SeqCst);
     let token = inner.cfg.token.clone();
     let refused = inner.clone();

@@ -265,3 +265,29 @@ async fn the_hint_says_why_the_extension_is_not_connected() {
     assert!(bridge.wait_connected(Duration::from_secs(2)).await);
     assert_eq!(bridge.connection_hint(), "");
 }
+
+#[tokio::test]
+async fn plain_http_ping_gets_a_204_without_counting_as_a_connection_attempt() {
+    // A extensão confere a porta com `fetch(/ping)` antes do WebSocket: o fetch que falha não vira erro na página
+    // chrome://extensions, o WebSocket que falha vira.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let bridge = bridge().await;
+    for request in ["GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: chrome-extension://abc\r\n\r\n", "GET /ping?t=1 HTTP/1.1\r\nHost: x\r\n\r\n"] {
+        let mut s = tokio::net::TcpStream::connect(bridge.local_addr()).await.unwrap();
+        // Em duas partes: o pedido pode chegar picado.
+        let (a, b) = request.split_at(4);
+        s.write_all(a.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        s.write_all(b.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        tokio::time::timeout(Duration::from_secs(2), s.read_to_string(&mut reply)).await.unwrap().unwrap();
+        assert!(reply.starts_with("HTTP/1.1 204"), "{reply:?}");
+    }
+    assert!(bridge.connection_hint().contains("nenhuma tentativa"), "{}", bridge.connection_hint());
+    // Outro GET qualquer segue para o WebSocket, que recusa.
+    let mut s = tokio::net::TcpStream::connect(bridge.local_addr()).await.unwrap();
+    s.write_all(b"GET /outro HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+    let mut reply = String::new();
+    let _ = tokio::time::timeout(Duration::from_secs(2), s.read_to_string(&mut reply)).await;
+    assert!(!reply.starts_with("HTTP/1.1 204"), "{reply:?}");
+}

@@ -10,7 +10,8 @@
 //
 // Cada `ask` roda no mesmo `executar()` do plugin do OpenIDEA (digita, envia, espera o fim da resposta); só o
 // transporte muda: os eventos que iriam ao relay HTTP viram a mensagem `answer`. Falha de leitura do DOM é uma resposta
-// `dom_error` (o gemfix repete), nunca uma exceção. Reconecta sozinha, com espera crescente.
+// `dom_error` (o gemfix repete), nunca uma exceção. Reconecta sozinha, com espera crescente, e só abre o WebSocket
+// depois que `GET /ping` responde (o gemfix fechado não enche chrome://extensions de erros).
 
 'use strict';
 
@@ -134,6 +135,19 @@ async function gfConectar() {
   gf.conectando = true;
   gf.tentativas += 1;
   const tentativa = gf.tentativas;
+  // Confere a porta antes: um WebSocket que falha vira um erro na página chrome://extensions a cada tentativa (o
+  // Chrome registra, não dá para capturar), e um fetch que falha, não. O gemfix responde `/ping` com 204.
+  const vivo = await fetch(`http://127.0.0.1:${cfg.porta}/ping`, { mode: 'no-cors', cache: 'no-store' }).then(
+    () => true,
+    () => false,
+  );
+  if (gf.tentativas !== tentativa || gf.parado) return; // um gfReconectar()/gfParar() chegou durante a conferência
+  if (!vivo) {
+    gf.conectando = false;
+    await definirStatus({ gemfix: 'desconectado', gemfixDetalhe: `o gemfix não está aberto na porta ${cfg.porta} (tentativa ${tentativa})` });
+    if (!gf.parado) gfAgendar();
+    return;
+  }
   let ws;
   try {
     ws = new WebSocket(`ws://127.0.0.1:${cfg.porta}/?token=${encodeURIComponent(cfg.token)}`);
