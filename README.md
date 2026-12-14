@@ -341,6 +341,7 @@ Na sessão (`gemfix`), qualquer texto que não comece com `/` vai ao agente. O G
 - `/undo` desfaz arquivos criados e editados (uma alteração por vez, da mais recente). **Comandos já executados não são desfeitos.**
 - Cada pedido faz no máximo 10 idas e vindas ao Gemini (cada uma conta na cota do Gemini do site); o agente nunca usa o Gemini CLI nem a API.
 - `gemfix ask` continua sendo uma pergunta simples, sem ferramentas.
+- No `gemfix opencode`, o texto das ferramentas também manda o Gemini chamar `write` em vez de escrever `cat << EOF > arquivo`; se ele escrever o heredoc, o servidor o converte em chamada `write` do opencode, que aplica as permissões dele.
 
 Opções: `-C DIR` (projeto), `--max-attempts N` (padrão 3), `--max-context-lines N` (padrão 120), `--port N`, `--mock`. O `gemfix fix` sai com código 0 quando não sobram erros e 1 quando sobram, então serve em scripts.
 

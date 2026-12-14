@@ -574,7 +574,7 @@ pub fn tools_prompt(tools: &[ToolDef]) -> String {
         format!("```tool\n{}\n```", json!({ "name": t.name, "arguments": args }))
     });
     let mut out = format!(
-        "[Ferramentas] Você pode ler e alterar o projeto do usuário com as ferramentas abaixo. Para usar uma, escreva um bloco de código com a linguagem `tool` contendo JSON, assim:\n\n{}\n\nRegras: um bloco por chamada (pode haver vários seguidos). Depois dos blocos, não escreva mais nada e espere: o resultado vem na próxima mensagem. Não invente o conteúdo de arquivos: leia-os. Quando tiver o que precisa, responda ao usuário em texto normal, sem bloco `tool`. Use apenas estas ferramentas, com estes nomes de argumento (obrigatórios marcados com *):\n",
+        "[Ferramentas] Você pode ler e alterar o projeto do usuário com as ferramentas abaixo. Para usar uma, escreva um bloco de código com a linguagem `tool` contendo JSON, assim:\n\n{}\n\nRegras: um bloco por chamada (pode haver vários seguidos). Depois dos blocos, não escreva mais nada e espere: o resultado vem na próxima mensagem. Não invente o conteúdo de arquivos: leia-os. Quando tiver o que precisa, responda ao usuário em texto normal, sem bloco `tool`. Nunca escreva comandos como `cat << EOF > arquivo` (nem blocos bash) para o usuário rodar: chame a ferramenta de escrita. Use apenas estas ferramentas, com estes nomes de argumento (obrigatórios marcados com *):\n",
         example.unwrap_or_default()
     );
     for t in tools {
@@ -811,6 +811,28 @@ struct Reply {
     calls: Vec<Call>,
 }
 
+/// Heredocs de shell na resposta (`cat << 'EOF' > arquivo`) viram chamadas da ferramenta de escrita do cliente, com os
+/// nomes de argumento dela (`filePath` no opencode v1, `path` no v2). Sem ferramenta `write`, não converte nada.
+fn heredoc_calls(text: &str, tools: &[ToolDef]) -> Vec<Call> {
+    let Some(write) = tools.iter().find(|t| t.name == "write") else { return Vec::new() };
+    let find = |names: &[&str]| write.params.iter().find(|p| names.contains(&p.name.as_str())).map(|p| p.name.clone());
+    let (Some(path_arg), Some(content_arg)) = (find(&["filePath", "path", "file_path", "file"]), find(&["content", "contents", "text"])) else {
+        return Vec::new();
+    };
+    crate::tools::parse_heredocs(text)
+        .into_iter()
+        .map(|c| Call { name: "write".into(), arguments: json!({ path_arg.clone(): c.arguments["path"], content_arg.clone(): c.arguments["content"] }) })
+        .collect()
+}
+
+/// Monta a resposta; se não houve chamada mas o Gemini escreveu um heredoc, usa-o como chamada de escrita.
+fn finish(raw: String, visible: String, mut calls: Vec<Call>, tools: &[ToolDef]) -> Reply {
+    if calls.is_empty() {
+        calls = heredoc_calls(&raw, tools);
+    }
+    Reply { raw, visible, calls }
+}
+
 /// Pergunta ao Gemini. Com ferramentas, confere o formato dos blocos ```tool; se estiverem errados, pede UMA correção
 /// na mesma conversa (o Gemini erra o formato de vez em quando) antes de desistir e devolver o texto como veio.
 async fn answer(bridge: &Bridge, prompt: &str, timeout: Duration, chat: Chat<'_>, conv: &str, tools: &[ToolDef]) -> Result<Reply, BridgeError> {
@@ -819,13 +841,13 @@ async fn answer(bridge: &Bridge, prompt: &str, timeout: Duration, chat: Chat<'_>
         return Ok(Reply { visible: first.text.clone(), raw: first.text, calls: Vec::new() });
     }
     let why = match parse_calls(&first.text, tools) {
-        Ok((visible, calls)) => return Ok(Reply { raw: first.text, visible, calls }),
+        Ok((visible, calls)) => return Ok(finish(first.text, visible, calls, tools)),
         Err(why) => why,
     };
     let fix = format!("Sua chamada de ferramenta está inválida: {why}. Responda de novo apenas com o bloco ```tool corrigido (ou, se não precisa de ferramenta, só o texto da resposta).");
     let second = bridge.ask_in(&fix, timeout, Chat { conv: Some(conv), new_chat: Some(false) }).await?;
     match parse_calls(&second.text, tools) {
-        Ok((visible, calls)) => Ok(Reply { raw: second.text, visible, calls }),
+        Ok((visible, calls)) => Ok(finish(second.text, visible, calls, tools)),
         Err(why2) => {
             let visible = format!("{}\n\n[gemfix: não consegui interpretar a chamada de ferramenta: {why2}]", second.text.trim());
             Ok(Reply { raw: second.text, visible, calls: Vec::new() })
@@ -1065,5 +1087,39 @@ mod tests {
         let text = render(&[&big], false, None);
         assert!(text.contains("[gemfix: resultado cortado; faltam 500 caracteres]"));
         assert!(text.chars().count() < MAX_TOOL_RESULT_CHARS + 400);
+    }
+
+    fn write_tool(path_arg: &str) -> Vec<ToolDef> {
+        let p = |name: &str| Param { name: name.into(), kind: "string".into(), required: true };
+        vec![ToolDef { name: "write".into(), description: "Escreve".into(), params: vec![p(path_arg), p("content")] }]
+    }
+
+    #[test]
+    fn the_tools_text_forbids_shell_heredocs() {
+        let prompt = tools_prompt(&sample_tools());
+        assert!(prompt.contains("Nunca escreva comandos como `cat << EOF > arquivo`"), "{prompt}");
+        assert!(prompt.len() < 2200, "{}", prompt.len());
+    }
+
+    #[test]
+    fn a_heredoc_becomes_a_write_call_with_the_clients_argument_names() {
+        let text = "Rode:\n```bash\ncat << 'EOF' > public/index.php\n<?php\necho 1;\nEOF\n```";
+        for arg in ["filePath", "path"] {
+            let calls = heredoc_calls(text, &write_tool(arg));
+            assert_eq!(calls, [Call { name: "write".into(), arguments: json!({ arg: "public/index.php", "content": "<?php\necho 1;\n" }) }], "{arg}");
+        }
+        assert!(heredoc_calls(text, &sample_tools()).is_empty(), "sem ferramenta write não converte");
+        assert!(heredoc_calls("só texto", &write_tool("path")).is_empty());
+    }
+
+    #[test]
+    fn finish_uses_the_heredoc_only_when_there_is_no_real_call() {
+        let tools = write_tool("filePath");
+        let raw = "cat > a.txt <<EOF\nx\nEOF".to_string();
+        let r = finish(raw.clone(), raw.clone(), vec![], &tools);
+        assert_eq!(r.calls.len(), 1);
+        let real = Call { name: "write".into(), arguments: json!({ "filePath": "b", "content": "y" }) };
+        let r = finish(raw.clone(), raw, vec![real.clone()], &tools);
+        assert_eq!(r.calls, [real]);
     }
 }
