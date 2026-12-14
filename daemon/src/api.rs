@@ -620,25 +620,63 @@ pub fn parse_calls(text: &str, tools: &[ToolDef]) -> Result<(String, Vec<Call>),
         }
         visible.push_str(&rest[..i]);
         let value = parsed.map_err(|e| format!("o JSON do bloco ```tool é inválido ({e})"))?;
-        let name = value.get("name").and_then(Value::as_str).ok_or("falta o campo \"name\" no bloco ```tool")?;
-        let tool = tools.iter().find(|t| t.name == name).ok_or_else(|| {
-            format!("a ferramenta `{name}` não existe; use uma destas: {}", tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", "))
-        })?;
-        let arguments = match value.get("arguments") {
-            None | Some(Value::Null) => json!({}),
-            Some(Value::String(s)) => serde_json::from_str(s).map_err(|_| format!("os \"arguments\" de `{name}` precisam ser um objeto JSON"))?,
-            Some(v) => v.clone(),
-        };
-        let object = arguments.as_object().ok_or_else(|| format!("os \"arguments\" de `{name}` precisam ser um objeto JSON"))?;
-        if let Some(missing) = tool.params.iter().find(|p| p.required && !object.contains_key(&p.name)) {
-            let needed: Vec<&str> = tool.params.iter().filter(|p| p.required).map(|p| p.name.as_str()).collect();
-            return Err(format!("`{name}` precisa do argumento `{}` (obrigatórios: {})", missing.name, needed.join(", ")));
-        }
-        calls.push(Call { name: name.to_string(), arguments });
+        calls.push(build_call(&value, tools)?);
         rest = &after[block_end..];
     }
     visible.push_str(rest);
+    let (visible, bare) = extract_bare_calls(&visible, tools)?;
+    calls.extend(bare);
     Ok((visible.trim().to_string(), calls))
+}
+
+/// Uma chamada a partir do JSON `{"name", "arguments"}`; `Err` descreve o que está errado, para o Gemini corrigir.
+fn build_call(value: &Value, tools: &[ToolDef]) -> Result<Call, String> {
+    let name = value.get("name").and_then(Value::as_str).ok_or("falta o campo \"name\" no bloco ```tool")?;
+    let tool = tools.iter().find(|t| t.name == name).ok_or_else(|| {
+        format!("a ferramenta `{name}` não existe; use uma destas: {}", tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", "))
+    })?;
+    let arguments = match value.get("arguments") {
+        None | Some(Value::Null) => json!({}),
+        Some(Value::String(s)) => serde_json::from_str(s).map_err(|_| format!("os \"arguments\" de `{name}` precisam ser um objeto JSON"))?,
+        Some(v) => v.clone(),
+    };
+    let object = arguments.as_object().ok_or_else(|| format!("os \"arguments\" de `{name}` precisam ser um objeto JSON"))?;
+    if let Some(missing) = tool.params.iter().find(|p| p.required && !object.contains_key(&p.name)) {
+        let needed: Vec<&str> = tool.params.iter().filter(|p| p.required).map(|p| p.name.as_str()).collect();
+        return Err(format!("`{name}` precisa do argumento `{}` (obrigatórios: {})", missing.name, needed.join(", ")));
+    }
+    Ok(Call { name: name.to_string(), arguments })
+}
+
+/// O Gemini às vezes escreve a chamada como JSON cru, sem o bloco de código: um objeto que começa uma linha, com só
+/// `name` (de uma ferramenta conhecida) e `arguments`. Qualquer outro JSON, ou um que apareça no meio de uma frase, é texto.
+fn extract_bare_calls(text: &str, tools: &[ToolDef]) -> Result<(String, Vec<Call>), String> {
+    let mut visible = String::new();
+    let mut calls = Vec::new();
+    let mut pos = 0;
+    while pos < text.len() {
+        let line_end = text[pos..].find('\n').map_or(text.len(), |i| pos + i + 1);
+        let line = &text[pos..line_end];
+        if line.trim_start().starts_with('{') {
+            let start = pos + (line.len() - line.trim_start().len());
+            let mut stream = serde_json::Deserializer::from_str(&text[start..]).into_iter::<Value>();
+            if let Some(Ok(value)) = stream.next() {
+                let end = start + stream.byte_offset();
+                let only_call_keys = value.as_object().is_some_and(|o| o.keys().all(|k| k == "name" || k == "arguments"));
+                let known = value.get("name").and_then(Value::as_str).is_some_and(|n| tools.iter().any(|t| t.name == n));
+                let rest_of_line = text[end..].split('\n').next().unwrap_or("");
+                if only_call_keys && known && rest_of_line.trim().is_empty() {
+                    calls.push(build_call(&value, tools)?);
+                    visible.push_str(&text[pos..pos.min(start)]);
+                    pos = text[end..].find('\n').map_or(text.len(), |i| end + i + 1);
+                    continue;
+                }
+            }
+        }
+        visible.push_str(line);
+        pos = line_end;
+    }
+    Ok((visible, calls))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -712,6 +750,12 @@ async fn complete(state: &State, msgs: &[Flat], tools: &[ToolDef], mut keepalive
     let attached = with_attachments(&delta, &state.cfg.root);
     let delta: Vec<&Flat> = attached.iter().collect();
     let prompt = render(&delta, !continuing, tools_text.as_deref());
+    // Um trecho que parece segredo viraria um erro em TODA mensagem seguinte (o cliente reenvia a conversa): tira só
+    // as linhas suspeitas e segue.
+    let (prompt, removed) = crate::safety::redact_secrets(&prompt);
+    if state.cfg.verbose && !removed.is_empty() {
+        eprintln!("! {} trecho(s) com credencial removido(s) do pedido: {}", removed.len(), removed.join(", "));
+    }
     let conv = format!("api-{key:016x}");
     let prompt_tokens = estimate_tokens(&prompt);
     if state.cfg.verbose {
@@ -1034,9 +1078,11 @@ fn with_attachments(delta: &[&Flat], root: &std::path::Path) -> Vec<Flat> {
 
 /// Monta a resposta; se não houve chamada mas o Gemini escreveu um heredoc, usa-o como chamada de escrita.
 fn finish(raw: String, visible: String, mut calls: Vec<Call>, tools: &[ToolDef], root: &std::path::Path) -> Reply {
-    if calls.is_empty() {
-        calls = heredoc_calls(&raw, tools);
-    }
+    // Heredocs entram junto das chamadas reais (a resposta pode ter os dois); um caminho já escrito por uma chamada real
+    // não é escrito de novo pelo heredoc.
+    let written: Vec<String> = calls.iter().flat_map(|c| c.arguments.as_object().into_iter().flat_map(|o| o.values().filter_map(|v| v.as_str().map(str::to_string)))).collect();
+    let extra = heredoc_calls(&raw, tools).into_iter().filter(|c| !c.arguments.as_object().is_some_and(|o| o.values().any(|v| v.as_str().is_some_and(|p| written.iter().any(|w| w == p)))));
+    calls.extend(extra);
     if calls.is_empty() {
         calls = file_block_calls(&raw, tools, root);
     }
@@ -1349,14 +1395,15 @@ mod tests {
     }
 
     #[test]
-    fn finish_uses_the_heredoc_only_when_there_is_no_real_call() {
+    fn finish_uses_the_heredoc_and_keeps_real_calls_first() {
         let tools = write_tool("filePath");
         let raw = "cat > a.txt <<EOF\nx\nEOF".to_string();
         let r = finish(raw.clone(), raw.clone(), vec![], &tools, std::path::Path::new("/nao/existe"));
         assert_eq!(r.calls.len(), 1);
         let real = Call { name: "write".into(), arguments: json!({ "filePath": "b", "content": "y" }) };
         let r = finish(raw.clone(), raw, vec![real.clone()], &tools, std::path::Path::new("/nao/existe"));
-        assert_eq!(r.calls, [real]);
+        assert_eq!(r.calls.len(), 2, "o heredoc de a.txt junta-se à chamada real de b");
+        assert_eq!(r.calls[0], real);
     }
 
     #[test]
@@ -1451,5 +1498,45 @@ mod tests {
         assert!(!health_supports_messages(old));
         assert!(!health_supports_messages(""));
         assert!(!health_supports_messages("HTTP/1.1 404 Not Found\r\n\r\nnada"));
+    }
+
+    #[test]
+    fn bare_json_lines_are_tool_calls() {
+        let tools = sample_tools();
+        let text = "Aplicando:\n{\"arguments\":{\"filePath\":\"a.txt\"},\"name\":\"read\"}\n{\"name\":\"mode\"}\nFeito.";
+        let (visible, calls) = parse_calls(text, &tools).unwrap();
+        assert_eq!(calls, [Call { name: "read".into(), arguments: json!({ "filePath": "a.txt" }) }, Call { name: "mode".into(), arguments: json!({}) }]);
+        assert_eq!(visible, "Aplicando:\nFeito.");
+        // JSON em várias linhas também vale.
+        let pretty = "Vou ler:\n{\n  \"name\": \"read\",\n  \"arguments\": { \"filePath\": \"b.rs\" }\n}\n";
+        let (visible, calls) = parse_calls(pretty, &tools).unwrap();
+        assert_eq!((calls.len(), visible.as_str()), (1, "Vou ler:"));
+    }
+
+    #[test]
+    fn bare_json_that_is_not_a_call_stays_text() {
+        let tools = sample_tools();
+        for text in [
+            "{\"name\": \"Ana\", \"idade\": 3}",
+            "{\"name\": \"apagar\", \"arguments\": {}}",
+            "{\"name\": \"read\", \"arguments\": {\"filePath\": \"a\"}, \"extra\": 1}",
+            "Exemplo de resposta: {\"name\":\"read\",\"arguments\":{\"filePath\":\"a\"}} no meio da frase.",
+        ] {
+            assert_eq!(parse_calls(text, &tools).unwrap(), (text.to_string(), vec![]), "{text}");
+        }
+        // Ferramenta conhecida, mas argumento obrigatório faltando: volta para o Gemini corrigir.
+        let err = parse_calls("{\"name\":\"read\",\"arguments\":{}}", &tools).unwrap_err();
+        assert!(err.contains("precisa do argumento `filePath`"), "{err}");
+    }
+
+    #[test]
+    fn heredocs_join_real_calls_without_duplicating_a_path() {
+        let tools = write_tool("filePath");
+        let raw = "cat <<'EOF' > a.txt\nA\nEOF\ne também:\ncat <<'EOF' > b.txt\nB\nEOF".to_string();
+        let real = Call { name: "write".into(), arguments: json!({ "filePath": "b.txt", "content": "B2" }) };
+        let r = finish(raw.clone(), raw, vec![real.clone()], &tools, std::path::Path::new("/nao/existe"));
+        let paths: Vec<&str> = r.calls.iter().map(|c| c.arguments["filePath"].as_str().unwrap()).collect();
+        assert_eq!(paths, ["b.txt", "a.txt"], "a chamada real de b.txt vale; o heredoc de b.txt é descartado");
+        assert_eq!(r.calls[0], real);
     }
 }

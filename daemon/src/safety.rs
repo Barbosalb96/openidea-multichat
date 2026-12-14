@@ -181,10 +181,62 @@ pub fn find_secret(text: &str) -> Option<&'static str> {
     None
 }
 
+/// Troca por um aviso cada linha de `text` que parece ter um segredo (e blocos inteiros de chave privada), em vez de
+/// recusar o pedido todo: a conversa reenviada a cada mensagem carregaria o mesmo trecho para sempre. Devolve o texto e
+/// o tipo de cada trecho removido.
+pub fn redact_secrets(text: &str) -> (String, Vec<&'static str>) {
+    let mut out = String::with_capacity(text.len());
+    let mut kinds = Vec::new();
+    let mut in_key = false;
+    for line in text.split_inclusive('\n') {
+        let newline = if line.ends_with('\n') { "\n" } else { "" };
+        if in_key {
+            in_key = !(line.contains("END") && line.contains("PRIVATE KEY-----"));
+            continue;
+        }
+        if line.contains("BEGIN") && line.contains("PRIVATE KEY-----") {
+            in_key = !line.contains("END");
+            kinds.push("chave privada");
+            out.push_str(&format!("[gemfix: bloco removido, era uma chave privada]{newline}"));
+        } else if let Some(kind) = find_secret(line) {
+            kinds.push(kind);
+            out.push_str(&format!("[gemfix: linha removida, parecia ter {kind}]{newline}"));
+        } else {
+            out.push_str(line);
+        }
+    }
+    (out, kinds)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn redact_replaces_only_the_suspicious_lines() {
+        let text = "DB_HOST=db\nDB_PASSWORD: 'abcdefghijklmnopqrstu'\nfim\n";
+        let (out, kinds) = redact_secrets(text);
+        assert_eq!(kinds, ["credencial em texto"]);
+        assert!(out.starts_with("DB_HOST=db\n") && out.ends_with("fim\n"), "{out}");
+        assert!(!out.contains("abcdefghijklmnopqrstu") && out.contains("[gemfix: linha removida"), "{out}");
+        assert_eq!(find_secret(&out), None);
+    }
+
+    #[test]
+    fn redact_drops_a_whole_private_key_block() {
+        let text = "antes\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\nsegredo\n-----END RSA PRIVATE KEY-----\ndepois";
+        let (out, kinds) = redact_secrets(text);
+        assert_eq!(kinds, ["chave privada"]);
+        assert!(!out.contains("MIIEow") && !out.contains("segredo") && out.starts_with("antes\n") && out.ends_with("depois"), "{out}");
+        assert_eq!(find_secret(&out), None);
+    }
+
+    #[test]
+    fn redact_leaves_clean_text_untouched() {
+        let text = "linha 1\nlinha 2 sem nada\n";
+        assert_eq!(redact_secrets(text), (text.to_string(), vec![]));
+    }
 
     #[test]
     fn commands_are_fixed() {

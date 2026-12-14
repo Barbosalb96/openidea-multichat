@@ -203,16 +203,16 @@ async fn bridge_errors_become_http_errors() {
     assert_eq!(status, 503, "{body}");
     assert!(body.contains("não está conectada"));
 
-    let _ext = connect(&env, script(|_, _| MockAction::Error("sem login".into())));
+    let ext = connect(&env, script(|_, _| MockAction::Error("sem login".into())));
     assert!(env.bridge.wait_connected(Duration::from_secs(2)).await);
     let (status, _, body) = chat(&env, json!([{ "role": "user", "content": "x" }]), false).await;
     assert_eq!(status, 502);
     assert!(body.contains("sem login"));
 
-    // Segredo na pergunta: nem chega à extensão.
-    let (status, _, body) = chat(&env, json!([{ "role": "user", "content": "chave AKIAABCDEFGHIJKLMNOP" }]), false).await;
-    assert_eq!(status, 400);
-    assert!(body.contains("chave AWS"));
+    // Segredo na pergunta: a linha é removida e o pedido segue; o segredo nunca chega à extensão.
+    let (status, _, _) = chat(&env, json!([{ "role": "user", "content": "chave AKIAABCDEFGHIJKLMNOP" }]), false).await;
+    assert_eq!(status, 502, "o pedido segue (e a extensão simulada responde com erro)");
+    assert!(!ext.prompts().iter().any(|p| p.contains("AKIAABCDEFGHIJKLMNOP")), "{:?}", ext.prompts());
 
     // Em streaming o erro vem como evento, e a conexão termina com [DONE].
     let (status, _, body) = chat(&env, json!([{ "role": "user", "content": "y" }]), true).await;
@@ -524,4 +524,16 @@ async fn health_says_the_server_speaks_messages() {
     let (status, _, body) = http(&env, "GET", "/health", None, None, None).await;
     assert_eq!(status, 200);
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({ "ok": true, "messages": true }));
+}
+
+#[tokio::test]
+async fn a_credential_in_the_conversation_is_removed_instead_of_blocking_every_message() {
+    let env = env().await;
+    let ext = connect(&env, script(|_, _| MockAction::Complete("oi!".into())));
+    let history = "veja o compose:\nDB_HOST: db\nDB_PASSWORD: 'abcdefghijklmnopqrstu'\nfim do arquivo";
+    let (status, _, body) = chat(&env, json!([{ "role": "user", "content": history }]), false).await;
+    assert_eq!(status, 200, "{body}");
+    let prompt = ext.prompts().remove(0);
+    assert!(prompt.contains("DB_HOST: db") && prompt.contains("fim do arquivo"), "{prompt}");
+    assert!(!prompt.contains("abcdefghijklmnopqrstu") && prompt.contains("[gemfix: linha removida"), "{prompt}");
 }
