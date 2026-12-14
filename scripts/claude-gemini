@@ -1,0 +1,3 @@
+#!/bin/sh
+# Abre o Claude Code usando o Gemini do site (via gemfix). Instale com: cp scripts/claude-gemini ~/.local/bin/
+exec gemfix claude "$@"

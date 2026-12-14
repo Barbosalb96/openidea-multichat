@@ -118,7 +118,7 @@ impl OpencodeMajor {
 
 /// O prompt do agente. Curto de propósito: cada token vai na caixa de mensagem do Gemini. O texto que ensina o Gemini a
 /// chamar as ferramentas é acrescentado pelo servidor, uma vez por conversa.
-const AGENT_PROMPT: &str = "Você é um assistente de programação no terminal do usuário e tem acesso ao projeto dele pelas ferramentas. Para entender o projeto, leia os arquivos com as ferramentas em vez de supor (comece por README, manifestos e pela estrutura de pastas). Responda em português, de forma direta e curta, com código em blocos markdown quando ajudar. Nunca peça nem mostre chaves, senhas ou conteúdo de .env.";
+pub const AGENT_PROMPT: &str = "Você é um assistente de programação no terminal do usuário e tem acesso ao projeto dele pelas ferramentas. Para entender o projeto, leia os arquivos com as ferramentas em vez de supor (comece por README, manifestos e pela estrutura de pastas). Responda em português, de forma direta e curta, com código em blocos markdown quando ajudar. Nunca peça nem mostre chaves, senhas ou conteúdo de .env.";
 
 /// A configuração do opencode que aponta para este servidor. O opencode aceita isto inteiro por
 /// `OPENCODE_CONFIG_CONTENT`, então nenhum arquivo seu é alterado.

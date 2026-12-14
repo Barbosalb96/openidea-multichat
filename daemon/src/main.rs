@@ -63,6 +63,9 @@ async fn run() -> Result<ExitCode> {
     if let Some(Command::Opencode { args }) = &cli.command {
         return opencode(&cfg, port, api_port, &root, args).await;
     }
+    if let Some(Command::Claude { args }) = &cli.command {
+        return claude(&cfg, port, api_port, &root, args).await;
+    }
     let opts = options(&cli, &cfg, root);
     let mut bcfg = BridgeConfig::new(port, cfg.token.clone());
     bcfg.reconnect_wait = Duration::from_secs(30);
@@ -96,7 +99,7 @@ async fn run() -> Result<ExitCode> {
             let report = app.fix(target.as_deref().map(Target::parse)).await?;
             return Ok(if report.remaining == 0 && report.aborted.is_none() { ExitCode::SUCCESS } else { ExitCode::from(1) });
         }
-        Some(Command::Status { .. } | Command::Token | Command::Serve | Command::Opencode { .. } | Command::OpencodeConfig { .. }) => unreachable!("tratado acima"),
+        Some(Command::Status { .. } | Command::Token | Command::Serve | Command::Opencode { .. } | Command::Claude { .. } | Command::OpencodeConfig { .. }) => unreachable!("tratado acima"),
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -211,6 +214,29 @@ async fn opencode(cfg: &Config, port: u16, api_port: u16, root: &std::path::Path
         .status()
         .await
         .context("não consegui abrir o opencode")?;
+    Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8))
+}
+
+/// `gemfix claude`: o servidor sobe junto e o Claude Code abre na pasta atual, apontado para ele (nada seu muda). A
+/// Anthropic não suporta rotear o Claude Code para outro modelo: pode haver arestas.
+async fn claude(cfg: &Config, port: u16, api_port: u16, root: &std::path::Path, args: &[String]) -> Result<ExitCode> {
+    let exe = std::env::var_os("GEMFIX_CLAUDE").map(PathBuf::from).or_else(|| find_in_path("claude")).context("não achei o `claude` no PATH (ou aponte um com GEMFIX_CLAUDE=/caminho)")?;
+    let api_addr = SocketAddr::from(([127, 0, 0, 1], api_port));
+    let _servers = if TcpStream::connect_timeout(&api_addr, Duration::from_millis(300)).is_ok() {
+        eprintln!("gemfix: usando o `gemfix serve` que já está rodando em {api_addr}");
+        None
+    } else {
+        Some(start_servers(cfg, port, api_port, false, root).await?)
+    };
+    let mut cmd = tokio::process::Command::new(exe);
+    cmd.args(gemfix::claude::claude_args(args)).current_dir(root);
+    for key in gemfix::claude::CLAUDE_REMOVED_ENV {
+        cmd.env_remove(key);
+    }
+    for (key, value) in gemfix::claude::claude_env(&format!("http://{api_addr}"), &cfg.token) {
+        cmd.env(key, value);
+    }
+    let status = cmd.status().await.context("não consegui abrir o claude")?;
     Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8))
 }
 

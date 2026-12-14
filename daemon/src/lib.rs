@@ -9,6 +9,7 @@ pub mod agent_loop;
 pub mod api;
 pub mod apply;
 pub mod bridge;
+pub mod claude;
 pub mod cli;
 pub mod config;
 pub mod diagnose;

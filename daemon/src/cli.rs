@@ -80,6 +80,12 @@ pub enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "ARGS")]
         args: Vec<String>,
     },
+    /// Abre o Claude Code usando o Gemini do site no lugar do Claude (sobe o servidor sozinho; não altera seus arquivos).
+    Claude {
+        /// Argumentos repassados ao `claude` (por exemplo: `gemfix claude -p "oi"`).
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "ARGS")]
+        args: Vec<String>,
+    },
     /// Imprime a configuração do opencode para o Gemini do site (para colar no `opencode.jsonc`, se você usa o app Desktop).
     OpencodeConfig {
         /// No formato do opencode 1.x (padrão: o 2.x).
@@ -126,6 +132,8 @@ mod tests {
         assert!(matches!(parse(&["token"]).unwrap().command, Some(Command::Token)));
         assert!(matches!(parse(&["serve", "--api-port", "9"]).unwrap().command, Some(Command::Serve)));
         assert!(matches!(parse(&["opencode-config", "--v1"]).unwrap().command, Some(Command::OpencodeConfig { v1: true })));
+        let cc = parse(&["claude", "-p", "oi"]).unwrap();
+        assert!(matches!(cc.command, Some(Command::Claude { args }) if args == ["-p", "oi"]));
         let oc = parse(&["opencode", "run", "-m", "x", "oi"]).unwrap();
         assert!(matches!(oc.command, Some(Command::Opencode { args }) if args == ["run", "-m", "x", "oi"]));
     }

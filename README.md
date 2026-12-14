@@ -345,6 +345,22 @@ Na sessão (`gemfix`), qualquer texto que não comece com `/` vai ao agente. O G
 - No `gemfix opencode`, se você citar um caminho na mensagem (`analise ~/projetos/loja`, `veja src/Auth.php`), o servidor o analisa localmente e anexa ao pedido um resumo: árvore de pastas até 2 níveis, manifestos e README, ou o começo do arquivo (no máximo 6.000 caracteres, com aviso de corte). Isso evita várias idas e vindas ao Gemini. Segredos (`.env`, chaves, credenciais) nunca entram.
 - Para aplicar mudanças sem copiar e colar, o texto das ferramentas manda usar `edit`/`write`. Se o Gemini responder com um bloco de código marcado com o caminho de um arquivo **novo** (`// src/A.php` na primeira linha, ou `Arquivo: src/A.php` antes do bloco), o servidor converte em `write`. Blocos para arquivos que já existem não são convertidos: um trecho parcial poderia substituir o arquivo inteiro.
 
+### Claude Code com o Gemini do site (`claude-gemini`)
+
+`gemfix claude` (ou o atalho `claude-gemini`: `cp scripts/claude-gemini ~/.local/bin/`) sobe o servidor e abre o Claude Code apontado para ele, na pasta atual. A interface e as ferramentas são as do Claude Code; o modelo é o Gemini do site, na sua conta, sem chave. Nada é enviado à Anthropic.
+
+```sh
+cd ~/meu-projeto && claude-gemini              # sessão interativa
+claude-gemini -p "resuma este projeto"          # uma pergunta e sai
+```
+
+- Pré-requisitos iguais aos do opencode: extensão do Chrome conectada e uma aba do Gemini logada.
+- O prompt de sistema do Claude Code é trocado por um curto (o do gemfix) e as ferramentas ficam em `Read, Write, Edit, Bash, Glob, Grep`; assim o pedido ao Gemini tem cerca de mil tokens, e não dezenas de milhares. Para usar o seu, passe `--system-prompt`/`--system-prompt-file` e/ou `--tools`.
+- As tarefas de segundo plano do Claude Code (títulos e classificações) usam um modelo local (`gemfix-local`) que o servidor responde sozinho, sem gastar mensagem do Gemini. A telemetria e as atualizações automáticas ficam desligadas. O `ANTHROPIC_API_KEY` do seu ambiente não é repassado ao filho.
+- Quem executa as ferramentas e pede permissão é o Claude Code, como sempre. O servidor só aceita `Authorization: Bearer` com o token do gemfix.
+- **Aviso:** a Anthropic não suporta rotear o Claude Code para outros modelos; pode haver arestas. O Claude Code não reconhece o `gemini-web` e assume uma janela de contexto de 1M tokens (não compacta a conversa sozinho), então em conversas longas use `/compact` ou `/clear` e fique de olho na cota do site.
+- Cada ida e volta conta na cota do Gemini do site. Se o Gemini disser que "não tem ferramentas", o servidor faz uma única correção automática na mesma conversa (uma mensagem a mais).
+
 Opções: `-C DIR` (projeto), `--max-attempts N` (padrão 3), `--max-context-lines N` (padrão 120), `--port N`, `--mock`. O `gemfix fix` sai com código 0 quando não sobram erros e 1 quando sobram, então serve em scripts.
 
 **Como o ciclo funciona:** roda o `cargo check`, recorta o item de cada erro, agrupa os erros do mesmo item num pedido só e envia ao Gemini. A resposta é validada, aplicada só naquele item e verificada com o `cargo check` de novo. Se os erros não diminuíram, a alteração é desfeita e a próxima tentativa leva só o erro novo e o motivo de a anterior ter falhado. O formato da resposta é enviado uma vez por sessão, e assinaturas já enviadas não se repetem. Se o Gemini pedir mais contexto (`<<<PRECISO_DE>>>`), o agente mostra o pedido e pula aquele item.
