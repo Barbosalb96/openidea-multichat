@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gemfix::bridge::{session_token, Bridge, BridgeConfig, BridgeError};
+use gemfix::bridge::{session_token, Bridge, BridgeConfig, BridgeError, Chat};
 use gemfix::mock::{MockAction, MockExtension, MockOptions, Script};
 use gemfix::response::parse_response;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -63,6 +63,19 @@ async fn extension_timeout_status_is_retried_then_reported() {
     let err = bridge.ask("x", Duration::from_secs(5)).await.unwrap_err();
     assert_eq!(err, BridgeError::Timeout);
     assert_eq!(ext.calls(), 3, "1 tentativa + 2 retries");
+}
+
+#[tokio::test]
+async fn timeout_is_not_retried_when_the_chat_asks_for_it() {
+    // O servidor do Claude Code: repetir mandaria o mesmo pedido de novo na conversa e somaria prazos que o cliente
+    // não espera; quem repete é o cliente.
+    let bridge = bridge().await;
+    let ext = MockExtension::spawn(bridge.url(), script(|_, n| if n == 0 { MockAction::Timeout } else { MockAction::DomError("x".into()) }), MockOptions::default());
+    assert!(bridge.wait_connected(Duration::from_secs(2)).await);
+    let chat = Chat { conv: Some("api-1"), new_chat: Some(false), retry_timeout: false };
+    let err = bridge.ask_in("x", Duration::from_secs(5), chat).await.unwrap_err();
+    assert_eq!(err, BridgeError::Timeout);
+    assert_eq!(ext.calls(), 1);
 }
 
 #[tokio::test]

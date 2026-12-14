@@ -31,6 +31,9 @@ pub struct Config {
     pub auto_allow: Vec<PathBuf>,
     /// Quanto esperar o Gemini terminar uma resposta.
     pub ask_timeout_s: u64,
+    /// O mesmo, no servidor da API (`gemfix claude`, `opencode`, `serve`): os pedidos levam o prompt de sistema e as
+    /// ferramentas do cliente, e o Gemini demora bem mais. Fica abaixo dos 10 min que o Claude Code espera.
+    pub api_timeout_s: u64,
     /// Usar `cargo clippy` em vez de `cargo check`.
     pub clippy: bool,
 }
@@ -46,6 +49,7 @@ impl Default for Config {
             max_context_lines: 120,
             auto_allow: vec![PathBuf::from("src")],
             ask_timeout_s: 120,
+            api_timeout_s: 480,
             clippy: false,
         }
     }

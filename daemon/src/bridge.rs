@@ -101,12 +101,21 @@ impl fmt::Display for BridgeError {
 impl std::error::Error for BridgeError {}
 
 /// Em qual conversa do Gemini o pedido vai.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct Chat<'a> {
     /// Nome da conversa (a extensão guarda uma URL por nome). `None`: a padrão.
     pub conv: Option<&'a str>,
     /// `Some(true)` abre uma conversa nova; `Some(false)` continua; `None` deixa a extensão decidir.
     pub new_chat: Option<bool>,
+    /// Repetir o pedido quando o prazo acaba. `false` quando o cliente já repete sozinho (o servidor da API): repetir
+    /// aqui somaria prazos que ele não espera e mandaria o mesmo pedido de novo à conversa.
+    pub retry_timeout: bool,
+}
+
+impl Default for Chat<'_> {
+    fn default() -> Self {
+        Self { conv: None, new_chat: None, retry_timeout: true }
+    }
 }
 
 /// Resposta aceita, com quantas tentativas foram precisas.
@@ -234,7 +243,7 @@ impl Bridge {
             }
             match self.ask_once(prompt, timeout, chat).await {
                 Ok(text) => return Ok(Answer { text, attempts: attempt }),
-                Err(e) if e.is_retryable() => {
+                Err(e) if e.is_retryable() && (chat.retry_timeout || e != BridgeError::Timeout) => {
                     warn!("tentativa {attempt} falhou: {e}");
                     last = e;
                 }

@@ -39,7 +39,7 @@ pub struct ApiConfig {
     /// Precisa ser de loopback.
     pub addr: SocketAddr,
     pub token: String,
-    /// Quanto esperar o Gemini terminar cada resposta.
+    /// Quanto esperar o Gemini terminar cada resposta (`api_timeout_s` da configuração).
     pub ask_timeout: Duration,
     /// Imprime uma linha por pedido no stderr (só para `gemfix serve`; a TUI do opencode não pode ser suja).
     pub verbose: bool,
@@ -762,7 +762,7 @@ async fn complete(state: &State, msgs: &[Flat], tools: &[ToolDef], mut keepalive
         eprintln!("→ pedido: ~{prompt_tokens} tokens, {} ({conv})", if continuing { "continua a conversa" } else { "conversa nova no Gemini" });
     }
 
-    let chat = Chat { conv: Some(&conv), new_chat: Some(!continuing) };
+    let chat = Chat { conv: Some(&conv), new_chat: Some(!continuing), retry_timeout: false };
     let work = answer(&state.bridge, &prompt, state.cfg.ask_timeout, chat, &conv, tools, &state.cfg.root);
     tokio::pin!(work);
     let mut tick = tokio::time::interval(KEEPALIVE);
@@ -1165,7 +1165,7 @@ fn looks_like_refusal(text: &str) -> bool {
 /// Uma única correção, na mesma conversa, quando o Gemini se recusou a usar as ferramentas.
 async fn nudge(bridge: &Bridge, timeout: Duration, conv: &str, tools: &[ToolDef], root: &std::path::Path, original: Reply) -> Result<Reply, BridgeError> {
     let text = "Você TEM acesso ao projeto do usuário pelas ferramentas descritas no início da conversa. Não diga que não tem acesso nem peça para o usuário enviar ou colar arquivos. Responda agora apenas com o bloco ```tool da ferramenta adequada (por exemplo, ler um arquivo, listar uma pasta, escrever um arquivo).";
-    let second = bridge.ask_in(text, timeout, Chat { conv: Some(conv), new_chat: Some(false) }).await?;
+    let second = bridge.ask_in(text, timeout, Chat { conv: Some(conv), new_chat: Some(false), retry_timeout: false }).await?;
     Ok(match parse_calls(&second.text, tools) {
         Ok((visible, calls)) => finish(second.text, visible, calls, tools, root),
         Err(_) => original,
@@ -1190,7 +1190,7 @@ async fn answer(bridge: &Bridge, prompt: &str, timeout: Duration, chat: Chat<'_>
         Err(why) => why,
     };
     let fix = format!("Sua chamada de ferramenta está inválida: {why}. Responda de novo apenas com o bloco ```tool corrigido (ou, se não precisa de ferramenta, só o texto da resposta).");
-    let second = bridge.ask_in(&fix, timeout, Chat { conv: Some(conv), new_chat: Some(false) }).await?;
+    let second = bridge.ask_in(&fix, timeout, Chat { conv: Some(conv), new_chat: Some(false), retry_timeout: false }).await?;
     match parse_calls(&second.text, tools) {
         Ok((visible, calls)) => Ok(finish(second.text, visible, calls, tools, root)),
         Err(why2) => {

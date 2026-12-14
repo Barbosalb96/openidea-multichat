@@ -117,7 +117,7 @@ async fn start_servers(cfg: &Config, port: u16, api_port: u16, verbose: bool, ro
     })?);
     let api = Api::start(
         bridge.clone(),
-        ApiConfig { addr: SocketAddr::from(([127, 0, 0, 1], api_port)), token: cfg.token.clone(), ask_timeout: Duration::from_secs(cfg.ask_timeout_s), verbose, root: root.to_path_buf() },
+        ApiConfig { addr: SocketAddr::from(([127, 0, 0, 1], api_port)), token: cfg.token.clone(), ask_timeout: Duration::from_secs(cfg.api_timeout_s), verbose, root: root.to_path_buf() },
     )
     .await
     .map_err(|e| {

@@ -382,9 +382,12 @@ Na primeira execução o gemfix cria `~/.config/gemfix/config.json` (permissão 
   "max_context_lines": 120,
   "auto_allow": ["src"],
   "ask_timeout_s": 120,
+  "api_timeout_s": 480,
   "clippy": false
 }
 ```
+
+`ask_timeout_s` é o prazo de cada resposta do Gemini no REPL e no `/fix`; `api_timeout_s`, no servidor da API (`gemfix claude`, `gemfix opencode`, `gemfix serve`), onde o pedido leva o prompt de sistema e as ferramentas do cliente e demora bem mais. Nesse servidor um pedido que estoura o prazo não é repetido: quem repete é o cliente.
 
 As opções da linha de comando passam por cima do arquivo. O servidor escuta só em `127.0.0.1` e a extensão precisa apresentar o token (`gemfix status --token`). Só um `gemfix` por porta: um segundo avisa que a porta está em uso. Para ver os avisos internos da conexão, use `GEMFIX_LOG=warn`.
 

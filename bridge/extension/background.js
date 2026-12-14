@@ -548,7 +548,12 @@ async function executar(job) {
       retrato = await passo(aba.id, { cmd: 'state', antes: inicioDaCaixa.antes });
       const agora = Date.now();
       if (!retrato.ok) return falhar('aba_fechada');
-      if (agora - inicio > LIMITE_TOTAL_MS || (job.expirado && job.expirado())) return falhar('tempo_esgotado');
+      if (agora - inicio > LIMITE_TOTAL_MS || (job.expirado && job.expirado())) {
+        // Desistiu, mas o Gemini segue escrevendo: sem parar, o próximo pedido cai numa aba ocupada e a resposta
+        // antiga se mistura com a nova.
+        await passo(aba.id, { cmd: 'stop' });
+        return falhar('tempo_esgotado');
+      }
 
       if (retrato.erro && (!retrato.comecou || !retrato.texto || retrato.texto === retrato.erro.mensagem)) {
         return falhar(retrato.erro.codigo, retrato.erro.mensagem);
@@ -592,6 +597,7 @@ async function executar(job) {
       }
       if (retrato.terminou && agora - ultimaMudanca >= ESTABILIDADE_MS) break;
       if (retrato.gerando && agora - ultimaMudanca > LIMITE_TRAVADO_MS) {
+        await passo(aba.id, { cmd: 'stop' });
         if (ultimoTexto) break; // entrega o que veio, em vez de perder tudo
         return falhar('travou');
       }
