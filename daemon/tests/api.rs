@@ -11,6 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 struct Env {
+    dir: tempfile::TempDir,
     bridge: Arc<Bridge>,
     api: Api,
     token: String,
@@ -23,13 +24,15 @@ async fn env() -> Env {
     cfg.reconnect_wait = Duration::from_millis(300);
     cfg.grace = Duration::from_millis(100);
     let bridge = Arc::new(Bridge::bind(cfg).await.unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
     let api = Api::start(
         bridge.clone(),
-        ApiConfig { addr: "127.0.0.1:0".parse().unwrap(), token: token.clone(), ask_timeout: Duration::from_secs(5), verbose: false },
+        ApiConfig { addr: "127.0.0.1:0".parse().unwrap(), token: token.clone(), ask_timeout: Duration::from_secs(5), verbose: false, root },
     )
     .await
     .unwrap();
-    Env { bridge, api, token }
+    Env { dir, bridge, api, token }
 }
 
 fn script(f: impl Fn(&str, usize) -> MockAction + Send + Sync + 'static) -> Script {
@@ -241,7 +244,7 @@ async fn bad_requests_are_rejected_cleanly() {
 #[tokio::test]
 async fn non_loopback_or_weak_token_is_refused() {
     let bridge = Arc::new(Bridge::bind(BridgeConfig::new(0, session_token())).await.unwrap());
-    let cfg = |addr: &str, token: &str| ApiConfig { addr: addr.parse().unwrap(), token: token.into(), ask_timeout: Duration::from_secs(1), verbose: false };
+    let cfg = |addr: &str, token: &str| ApiConfig { addr: addr.parse().unwrap(), token: token.into(), ask_timeout: Duration::from_secs(1), verbose: false, root: std::env::temp_dir() };
     assert!(Api::start(bridge.clone(), cfg("0.0.0.0:0", &session_token())).await.is_err());
     assert!(Api::start(bridge, cfg("127.0.0.1:0", "curto")).await.is_err());
 }
@@ -385,4 +388,18 @@ async fn a_tool_call_with_no_text_keeps_the_conversation_in_sync_for_the_next_tu
     let asks = ext.asks();
     assert_eq!(asks[1].new_chat, Some(false), "um assistente só com chamada não pode quebrar a continuidade");
     assert!(asks[1].prompt.starts_with("[Resultado da ferramenta read]\nconteúdo"));
+}
+
+#[tokio::test]
+async fn a_cited_path_is_analyzed_and_attached_to_the_request() {
+    let env = env().await;
+    std::fs::create_dir_all(env.dir.path().join("loja/src")).unwrap();
+    std::fs::write(env.dir.path().join("loja/src/Auth.php"), "<?php").unwrap();
+    std::fs::write(env.dir.path().join("loja/.env"), "SENHA=hunter2\n").unwrap();
+    let ext = connect(&env, script(|_, _| MockAction::Complete("ok".into())));
+    let (status, _, _) = chat(&env, json!([{ "role": "user", "content": "analise loja por favor" }]), false).await;
+    assert_eq!(status, 200);
+    let prompt = ext.prompts().remove(0);
+    assert!(prompt.contains("analise loja por favor") && prompt.contains("src/Auth.php"), "{prompt}");
+    assert!(!prompt.contains("hunter2"), "{prompt}");
 }

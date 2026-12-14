@@ -42,6 +42,8 @@ pub struct ApiConfig {
     pub ask_timeout: Duration,
     /// Imprime uma linha por pedido no stderr (só para `gemfix serve`; a TUI do opencode não pode ser suja).
     pub verbose: bool,
+    /// A pasta do projeto: os caminhos que o usuário cita na mensagem são resolvidos a partir dela.
+    pub root: std::path::PathBuf,
 }
 
 pub struct Api {
@@ -702,6 +704,8 @@ async fn chat(state: &State, req: &Req, stream: &mut TcpStream) -> std::io::Resu
     let (continuing, delta) = if continuing && delta.is_empty() { (false, msgs.iter().collect()) } else { (continuing, delta) };
     let tools = parse_tools(&body);
     let tools_text = (!tools.is_empty()).then(|| tools_prompt(&tools));
+    let attached = with_attachments(&delta, &state.cfg.root);
+    let delta: Vec<&Flat> = attached.iter().collect();
     let prompt = render(&delta, !continuing, tools_text.as_deref());
     let conv = format!("api-{key:016x}");
     let prompt_tokens = estimate_tokens(&prompt);
@@ -823,6 +827,17 @@ fn heredoc_calls(text: &str, tools: &[ToolDef]) -> Vec<Call> {
         .into_iter()
         .map(|c| Call { name: "write".into(), arguments: json!({ path_arg.clone(): c.arguments["path"], content_arg.clone(): c.arguments["content"] }) })
         .collect()
+}
+
+/// As mensagens novas, com o resumo local dos caminhos citados acrescentado à última do usuário.
+fn with_attachments(delta: &[&Flat], root: &std::path::Path) -> Vec<Flat> {
+    let mut out: Vec<Flat> = delta.iter().map(|m| (*m).clone()).collect();
+    if let Some(last) = out.iter_mut().rev().find(|m| m.role == "user") {
+        if let Some(extra) = crate::analyze::attach(root, &last.text) {
+            last.text.push_str(&extra);
+        }
+    }
+    out
 }
 
 /// Monta a resposta; se não houve chamada mas o Gemini escreveu um heredoc, usa-o como chamada de escrita.
@@ -1121,5 +1136,23 @@ mod tests {
         let real = Call { name: "write".into(), arguments: json!({ "filePath": "b", "content": "y" }) };
         let r = finish(raw.clone(), raw, vec![real.clone()], &tools);
         assert_eq!(r.calls, [real]);
+    }
+
+    #[test]
+    fn attachments_go_only_on_the_last_user_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("loja")).unwrap();
+        std::fs::write(root.join("loja/composer.json"), "{\"name\":\"acme/loja\"}").unwrap();
+        let msgs = [flat("user", "antes: veja loja"), flat("assistant", "ok"), flat("user", "agora analise loja"), flat("tool", "loja")];
+        let delta: Vec<&Flat> = msgs.iter().collect();
+        let out = with_attachments(&delta, &root);
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[0].text, "antes: veja loja");
+        assert!(out[2].text.starts_with("agora analise loja") && out[2].text.contains("acme/loja"), "{}", out[2].text);
+        assert_eq!(out[3].text, "loja");
+        // Sem caminho citado, nada muda.
+        let plain = [flat("user", "oi")];
+        assert_eq!(with_attachments(&[&plain[0]], &root)[0].text, "oi");
     }
 }

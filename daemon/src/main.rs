@@ -102,7 +102,7 @@ async fn run() -> Result<ExitCode> {
 }
 
 /// Sobe a ponte da extensão e o servidor compatível com a OpenAI.
-async fn start_servers(cfg: &Config, port: u16, api_port: u16, verbose: bool) -> Result<(Arc<Bridge>, Api)> {
+async fn start_servers(cfg: &Config, port: u16, api_port: u16, verbose: bool, root: &std::path::Path) -> Result<(Arc<Bridge>, Api)> {
     let mut bcfg = BridgeConfig::new(port, cfg.token.clone());
     bcfg.reconnect_wait = Duration::from_secs(30);
     let bridge = Arc::new(Bridge::bind(bcfg).await.map_err(|e| {
@@ -114,7 +114,7 @@ async fn start_servers(cfg: &Config, port: u16, api_port: u16, verbose: bool) ->
     })?);
     let api = Api::start(
         bridge.clone(),
-        ApiConfig { addr: SocketAddr::from(([127, 0, 0, 1], api_port)), token: cfg.token.clone(), ask_timeout: Duration::from_secs(cfg.ask_timeout_s), verbose },
+        ApiConfig { addr: SocketAddr::from(([127, 0, 0, 1], api_port)), token: cfg.token.clone(), ask_timeout: Duration::from_secs(cfg.ask_timeout_s), verbose, root: root.to_path_buf() },
     )
     .await
     .map_err(|e| {
@@ -129,7 +129,8 @@ async fn start_servers(cfg: &Config, port: u16, api_port: u16, verbose: bool) ->
 
 /// `gemfix serve`: fica de pé até Ctrl-C.
 async fn serve(cfg: &Config, port: u16, api_port: u16) -> Result<ExitCode> {
-    let (bridge, api) = start_servers(cfg, port, api_port, true).await?;
+    let root = std::env::current_dir().context("não consegui ler a pasta atual")?;
+    let (bridge, api) = start_servers(cfg, port, api_port, true, &root).await?;
     println!("gemfix serve {}", env!("CARGO_PKG_VERSION"));
     println!("  API (OpenAI): {}   apiKey: o token de `gemfix token`", api.base_url());
     println!("  extensão:     ws://127.0.0.1:{port}   (cole o token no popup da extensão)");
@@ -200,7 +201,7 @@ async fn opencode(cfg: &Config, port: u16, api_port: u16, root: &std::path::Path
         eprintln!("gemfix: usando o `gemfix serve` que já está rodando em {api_addr}");
         None
     } else {
-        Some(start_servers(cfg, port, api_port, false).await?)
+        Some(start_servers(cfg, port, api_port, false, root).await?)
     };
     let config = api::opencode_config(&format!("http://{api_addr}/v1"), &cfg.token, major);
     let status = tokio::process::Command::new(exe)
