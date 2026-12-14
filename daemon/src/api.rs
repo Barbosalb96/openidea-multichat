@@ -25,6 +25,7 @@ use tracing::{debug, warn};
 
 use crate::bridge::{Bridge, BridgeError, Chat};
 use crate::prompt::estimate_tokens;
+use crate::safety;
 
 /// O nome do único modelo exposto.
 pub const MODEL_ID: &str = "gemini-web";
@@ -576,7 +577,7 @@ pub fn tools_prompt(tools: &[ToolDef]) -> String {
         format!("```tool\n{}\n```", json!({ "name": t.name, "arguments": args }))
     });
     let mut out = format!(
-        "[Ferramentas] Você pode ler e alterar o projeto do usuário com as ferramentas abaixo. Para usar uma, escreva um bloco de código com a linguagem `tool` contendo JSON, assim:\n\n{}\n\nRegras: um bloco por chamada (pode haver vários seguidos). Depois dos blocos, não escreva mais nada e espere: o resultado vem na próxima mensagem. Não invente o conteúdo de arquivos: leia-os. Quando tiver o que precisa, responda ao usuário em texto normal, sem bloco `tool`. Nunca escreva comandos como `cat << EOF > arquivo` (nem blocos bash) para o usuário rodar: chame a ferramenta de escrita. Use apenas estas ferramentas, com estes nomes de argumento (obrigatórios marcados com *):\n",
+        "[Ferramentas] Você pode ler e alterar o projeto do usuário com as ferramentas abaixo. Para usar uma, escreva um bloco de código com a linguagem `tool` contendo JSON, assim:\n\n{}\n\nRegras: um bloco por chamada (pode haver vários seguidos). Depois dos blocos, não escreva mais nada e espere: o resultado vem na próxima mensagem. Não invente o conteúdo de arquivos: leia-os. Quando tiver o que precisa, responda ao usuário em texto normal, sem bloco `tool`. Nunca escreva comandos como `cat << EOF > arquivo` (nem blocos bash) para o usuário rodar: chame a ferramenta de escrita. Aplique as mudanças você mesmo com `edit` ou `write`; nunca peça para o usuário copiar e colar. Use apenas estas ferramentas, com estes nomes de argumento (obrigatórios marcados com *):\n",
         example.unwrap_or_default()
     );
     for t in tools {
@@ -723,7 +724,7 @@ async fn chat(state: &State, req: &Req, stream: &mut TcpStream) -> std::io::Resu
     }
 
     let chat = Chat { conv: Some(&conv), new_chat: Some(!continuing) };
-    let work = answer(&state.bridge, &prompt, state.cfg.ask_timeout, chat, &conv, &tools);
+    let work = answer(&state.bridge, &prompt, state.cfg.ask_timeout, chat, &conv, &tools, &state.cfg.root);
     tokio::pin!(work);
     let mut tick = tokio::time::interval(KEEPALIVE);
     tick.tick().await;
@@ -817,16 +818,88 @@ struct Reply {
 
 /// Heredocs de shell na resposta (`cat << 'EOF' > arquivo`) viram chamadas da ferramenta de escrita do cliente, com os
 /// nomes de argumento dela (`filePath` no opencode v1, `path` no v2). Sem ferramenta `write`, não converte nada.
-fn heredoc_calls(text: &str, tools: &[ToolDef]) -> Vec<Call> {
-    let Some(write) = tools.iter().find(|t| t.name == "write") else { return Vec::new() };
+fn write_arg_names(tools: &[ToolDef]) -> Option<(String, String)> {
+    let write = tools.iter().find(|t| t.name == "write")?;
     let find = |names: &[&str]| write.params.iter().find(|p| names.contains(&p.name.as_str())).map(|p| p.name.clone());
-    let (Some(path_arg), Some(content_arg)) = (find(&["filePath", "path", "file_path", "file"]), find(&["content", "contents", "text"])) else {
-        return Vec::new();
-    };
+    Some((find(&["filePath", "path", "file_path", "file"])?, find(&["content", "contents", "text"])?))
+}
+
+fn write_call(names: &(String, String), path: &str, content: &str) -> Call {
+    Call { name: "write".into(), arguments: json!({ names.0.clone(): path, names.1.clone(): content }) }
+}
+
+fn heredoc_calls(text: &str, tools: &[ToolDef]) -> Vec<Call> {
+    let Some(names) = write_arg_names(tools) else { return Vec::new() };
     crate::tools::parse_heredocs(text)
         .into_iter()
-        .map(|c| Call { name: "write".into(), arguments: json!({ path_arg.clone(): c.arguments["path"], content_arg.clone(): c.arguments["content"] }) })
+        .map(|c| write_call(&names, c.arguments["path"].as_str().unwrap_or(""), c.arguments["content"].as_str().unwrap_or("")))
         .collect()
+}
+
+/// Blocos de código com o caminho de um arquivo NOVO (comentário na 1ª linha, ou `arquivo: caminho` antes do bloco) viram
+/// chamadas de escrita. Arquivos que já existem ficam de fora: um trecho parcial poderia substituir o arquivo inteiro.
+fn file_block_calls(text: &str, tools: &[ToolDef], root: &std::path::Path) -> Vec<Call> {
+    let Some(names) = write_arg_names(tools) else { return Vec::new() };
+    let lines: Vec<&str> = text.lines().collect();
+    let mut calls = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let Some(lang) = lines[i].trim_start().strip_prefix("```") else {
+            i += 1;
+            continue;
+        };
+        let fence = i;
+        let lang = lang.trim().to_lowercase();
+        let start = fence + 1;
+        let Some(end) = lines[start..].iter().position(|l| l.trim_start().starts_with("```")).map(|e| start + e) else { break };
+        i = end + 1;
+        if matches!(lang.as_str(), "tool" | "bash" | "sh" | "shell" | "zsh" | "console") {
+            continue;
+        }
+        let body = &lines[start..end];
+        let (path, skip) = match body.first().and_then(|l| comment_path(l)) {
+            Some(p) => (Some(p), 1),
+            None => (lines[..fence].iter().rev().find(|l| !l.trim().is_empty()).and_then(|l| label_path(l)), 0),
+        };
+        let Some(path) = path else { continue };
+        let content = body[skip..].join("\n");
+        if content.trim().is_empty() || root.join(&path).exists() || safety::find_secret(&content).is_some() {
+            continue;
+        }
+        calls.push(write_call(&names, &path, &format!("{content}\n")));
+    }
+    calls
+}
+
+/// `token` como caminho relativo seguro de um arquivo (com extensão), ou `None`.
+fn path_token(token: &str) -> Option<String> {
+    let token = token.trim_matches(|c: char| matches!(c, '*' | '`' | '"' | '\'' | ':' | ',')).trim_end_matches('.');
+    if token.is_empty() || token.contains(char::is_whitespace) || token.contains("://") {
+        return None;
+    }
+    let rel = safety::clean_relative(token).ok()?;
+    (rel.extension().is_some() && !safety::is_secret_path(&rel)).then(|| rel.display().to_string())
+}
+
+/// A primeira linha do bloco, se for só um comentário com o caminho: `// src/A.php`, `# a.py`, `/* a.css */`...
+fn comment_path(line: &str) -> Option<String> {
+    let mut t = line.trim();
+    t = ["<!--", "/*", "//", "--", "#", ";"].iter().find_map(|m| t.strip_prefix(m))?;
+    t = t.trim().trim_end_matches("-->").trim_end_matches("*/");
+    path_token(t)
+}
+
+/// A linha antes do bloco, se for só o caminho: `Arquivo: x`, `**x**`, `` `x` ``, `### x`.
+fn label_path(line: &str) -> Option<String> {
+    let mut t = line.trim().trim_start_matches('#').trim();
+    let lower = t.to_lowercase();
+    for key in ["arquivo:", "file:", "caminho:", "path:"] {
+        if lower.starts_with(key) {
+            t = t[key.len()..].trim();
+            break;
+        }
+    }
+    path_token(t)
 }
 
 /// As mensagens novas, com o resumo local dos caminhos citados acrescentado à última do usuário.
@@ -841,28 +914,31 @@ fn with_attachments(delta: &[&Flat], root: &std::path::Path) -> Vec<Flat> {
 }
 
 /// Monta a resposta; se não houve chamada mas o Gemini escreveu um heredoc, usa-o como chamada de escrita.
-fn finish(raw: String, visible: String, mut calls: Vec<Call>, tools: &[ToolDef]) -> Reply {
+fn finish(raw: String, visible: String, mut calls: Vec<Call>, tools: &[ToolDef], root: &std::path::Path) -> Reply {
     if calls.is_empty() {
         calls = heredoc_calls(&raw, tools);
+    }
+    if calls.is_empty() {
+        calls = file_block_calls(&raw, tools, root);
     }
     Reply { raw, visible, calls }
 }
 
 /// Pergunta ao Gemini. Com ferramentas, confere o formato dos blocos ```tool; se estiverem errados, pede UMA correção
 /// na mesma conversa (o Gemini erra o formato de vez em quando) antes de desistir e devolver o texto como veio.
-async fn answer(bridge: &Bridge, prompt: &str, timeout: Duration, chat: Chat<'_>, conv: &str, tools: &[ToolDef]) -> Result<Reply, BridgeError> {
+async fn answer(bridge: &Bridge, prompt: &str, timeout: Duration, chat: Chat<'_>, conv: &str, tools: &[ToolDef], root: &std::path::Path) -> Result<Reply, BridgeError> {
     let first = bridge.ask_in(prompt, timeout, chat).await?;
     if tools.is_empty() {
         return Ok(Reply { visible: first.text.clone(), raw: first.text, calls: Vec::new() });
     }
     let why = match parse_calls(&first.text, tools) {
-        Ok((visible, calls)) => return Ok(finish(first.text, visible, calls, tools)),
+        Ok((visible, calls)) => return Ok(finish(first.text, visible, calls, tools, root)),
         Err(why) => why,
     };
     let fix = format!("Sua chamada de ferramenta está inválida: {why}. Responda de novo apenas com o bloco ```tool corrigido (ou, se não precisa de ferramenta, só o texto da resposta).");
     let second = bridge.ask_in(&fix, timeout, Chat { conv: Some(conv), new_chat: Some(false) }).await?;
     match parse_calls(&second.text, tools) {
-        Ok((visible, calls)) => Ok(finish(second.text, visible, calls, tools)),
+        Ok((visible, calls)) => Ok(finish(second.text, visible, calls, tools, root)),
         Err(why2) => {
             let visible = format!("{}\n\n[gemfix: não consegui interpretar a chamada de ferramenta: {why2}]", second.text.trim());
             Ok(Reply { raw: second.text, visible, calls: Vec::new() })
@@ -1131,10 +1207,10 @@ mod tests {
     fn finish_uses_the_heredoc_only_when_there_is_no_real_call() {
         let tools = write_tool("filePath");
         let raw = "cat > a.txt <<EOF\nx\nEOF".to_string();
-        let r = finish(raw.clone(), raw.clone(), vec![], &tools);
+        let r = finish(raw.clone(), raw.clone(), vec![], &tools, std::path::Path::new("/nao/existe"));
         assert_eq!(r.calls.len(), 1);
         let real = Call { name: "write".into(), arguments: json!({ "filePath": "b", "content": "y" }) };
-        let r = finish(raw.clone(), raw, vec![real.clone()], &tools);
+        let r = finish(raw.clone(), raw, vec![real.clone()], &tools, std::path::Path::new("/nao/existe"));
         assert_eq!(r.calls, [real]);
     }
 
@@ -1154,5 +1230,55 @@ mod tests {
         // Sem caminho citado, nada muda.
         let plain = [flat("user", "oi")];
         assert_eq!(with_attachments(&[&plain[0]], &root)[0].text, "oi");
+    }
+
+    fn blocks_env() -> (tempfile::TempDir, Vec<ToolDef>) {
+        let dir = tempfile::tempdir().unwrap();
+        (dir, write_tool("filePath"))
+    }
+
+    #[test]
+    fn the_tools_text_says_to_apply_changes_without_copy_and_paste() {
+        let prompt = tools_prompt(&sample_tools());
+        assert!(prompt.contains("copiar e colar"), "{prompt}");
+        assert!(prompt.len() < 2300, "{}", prompt.len());
+    }
+
+    #[test]
+    fn a_block_with_a_path_comment_becomes_a_write() {
+        let (dir, tools) = blocks_env();
+        let text = "Segue:\n```php\n// src/Auth.php\n<?php\nclass A {}\n```\nPronto.";
+        let calls = file_block_calls(text, &tools, dir.path());
+        assert_eq!(calls, [Call { name: "write".into(), arguments: json!({ "filePath": "src/Auth.php", "content": "<?php\nclass A {}\n" }) }]);
+    }
+
+    #[test]
+    fn a_file_label_before_the_block_becomes_a_write() {
+        let (dir, tools) = blocks_env();
+        for label in ["Arquivo: `config/app.json`", "**config/app.json**", "arquivo: config/app.json:"] {
+            let text = format!("{label}\n```json\n{{\"a\": 1}}\n```");
+            let calls = file_block_calls(&text, &tools, dir.path());
+            assert_eq!(calls.len(), 1, "{label}");
+            assert_eq!(calls[0].arguments, json!({ "filePath": "config/app.json", "content": "{\"a\": 1}\n" }), "{label}");
+        }
+    }
+
+    #[test]
+    fn an_existing_file_or_unsafe_path_never_becomes_a_write() {
+        let (dir, tools) = blocks_env();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/Auth.php"), "<?php").unwrap();
+        assert!(file_block_calls("```php\n// src/Auth.php\nx\n```", &tools, dir.path()).is_empty());
+        for bad in ["../fora.txt", "/etc/passwd", "~/x.txt", ".env", "https://a.com/x.txt"] {
+            let text = format!("```\n// {bad}\nx\n```");
+            assert!(file_block_calls(&text, &tools, dir.path()).is_empty(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn plain_blocks_and_missing_write_tool_convert_nothing() {
+        let (dir, tools) = blocks_env();
+        assert!(file_block_calls("```rust\nfn main() {}\n```", &tools, dir.path()).is_empty());
+        assert!(file_block_calls("```php\n// src/A.php\nx\n```", &sample_tools(), dir.path()).is_empty());
     }
 }

@@ -342,6 +342,8 @@ Na sessão (`gemfix`), qualquer texto que não comece com `/` vai ao agente. O G
 - Cada pedido faz no máximo 10 idas e vindas ao Gemini (cada uma conta na cota do Gemini do site); o agente nunca usa o Gemini CLI nem a API.
 - `gemfix ask` continua sendo uma pergunta simples, sem ferramentas.
 - No `gemfix opencode`, o texto das ferramentas também manda o Gemini chamar `write` em vez de escrever `cat << EOF > arquivo`; se ele escrever o heredoc, o servidor o converte em chamada `write` do opencode, que aplica as permissões dele.
+- No `gemfix opencode`, se você citar um caminho na mensagem (`analise ~/projetos/loja`, `veja src/Auth.php`), o servidor o analisa localmente e anexa ao pedido um resumo: árvore de pastas até 2 níveis, manifestos e README, ou o começo do arquivo (no máximo 6.000 caracteres, com aviso de corte). Isso evita várias idas e vindas ao Gemini. Segredos (`.env`, chaves, credenciais) nunca entram.
+- Para aplicar mudanças sem copiar e colar, o texto das ferramentas manda usar `edit`/`write`. Se o Gemini responder com um bloco de código marcado com o caminho de um arquivo **novo** (`// src/A.php` na primeira linha, ou `Arquivo: src/A.php` antes do bloco), o servidor converte em `write`. Blocos para arquivos que já existem não são convertidos: um trecho parcial poderia substituir o arquivo inteiro.
 
 Opções: `-C DIR` (projeto), `--max-attempts N` (padrão 3), `--max-context-lines N` (padrão 120), `--port N`, `--mock`. O `gemfix fix` sai com código 0 quando não sobram erros e 1 quando sobram, então serve em scripts.
 
