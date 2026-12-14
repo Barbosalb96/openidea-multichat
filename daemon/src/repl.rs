@@ -93,20 +93,21 @@ impl App {
         }
         u.detail(&format!("tentativas por erro: {}, contexto: {} linhas", self.opts.max_attempts, self.opts.slice.max_context_lines));
         u.detail(&format!("tokens na sessão: ~{} enviados, ~{} recebidos", self.session.tokens_sent, self.session.tokens_received));
-        u.detail(&format!("alterações que dá para desfazer: {}", self.session.backups.len()));
+        u.detail(&format!("alterações que dá para desfazer: {}", self.session.undo_order.len()));
         u.detail(&format!("configuração: {}", self.config_path.display()));
     }
 
     fn undo(&mut self) {
-        match self.session.backups.pop() {
+        let files = self.session.undo_order.last() == Some(&agent::UndoKind::Files);
+        match self.session.undo_last() {
             None => self.ui.detail("nada para desfazer"),
-            Some(backup) => match backup.restore() {
-                Ok(()) => self.ui.detail(&format!("{} alteração desfeita", self.ui.green("✔"))),
-                Err(e) => {
-                    self.ui.error(&format!("{e:#}"));
-                    self.session.backups.push(backup);
+            Some(Ok(())) => {
+                self.ui.detail(&format!("{} alteração desfeita", self.ui.green("✔")));
+                if files {
+                    self.ui.detail(&self.ui.dim("comandos que o agente rodou não são desfeitos"));
                 }
-            },
+            }
+            Some(Err(e)) => self.ui.error(&format!("{e:#}")),
         }
     }
 

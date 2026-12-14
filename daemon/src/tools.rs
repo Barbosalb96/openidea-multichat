@@ -9,6 +9,7 @@ use crate::api::{Param, ToolDef};
 use crate::safety;
 
 pub const MAX_READ_CHARS: usize = 20_000;
+pub const MAX_WRITE_BYTES: usize = 1_000_000;
 pub const MAX_OUTPUT_CHARS: usize = 8_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,14 +27,23 @@ pub fn resolve(root: &Path, raw: &str) -> Result<PathBuf, String> {
     }
     let root = root.canonicalize().map_err(|e| format!("raiz do projeto inacessível: {e}"))?;
     let joined = root.join(&rel);
-    let abs = match joined.canonicalize() {
-        Ok(abs) => abs,
-        Err(_) => {
-            let parent = joined.parent().ok_or_else(|| format!("caminho inválido: {raw}"))?;
-            let name = joined.file_name().ok_or_else(|| format!("caminho inválido: {raw}"))?;
-            parent.canonicalize().map_err(|_| format!("a pasta não existe: {raw}"))?.join(name)
+    // Valida a pasta existente mais próxima (symlinks resolvidos); o resto ainda não existe e não tem `..`.
+    let mut existing = joined.as_path();
+    let mut missing = PathBuf::new();
+    let mut base = loop {
+        match existing.canonicalize() {
+            Ok(abs) => break abs,
+            Err(_) => {
+                let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) else { return Err(format!("caminho inválido: {raw}")) };
+                missing = if missing.as_os_str().is_empty() { PathBuf::from(name) } else { Path::new(name).join(&missing) };
+                existing = parent;
+            }
         }
     };
+    if !missing.as_os_str().is_empty() {
+        base.push(&missing);
+    }
+    let abs = base;
     if !abs.starts_with(&root) {
         return Err(format!("caminho fora do projeto: {raw}"));
     }
@@ -193,6 +203,129 @@ pub fn grep(root: &Path, args: &Value) -> ToolOutput {
     ok(lines.join("\n"))
 }
 
+
+/// Como desfazer uma alteração de arquivo feita por `write` ou `edit`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileUndo {
+    Created { abs: PathBuf, written: String },
+    Edited { abs: PathBuf, old: String, written: String },
+}
+
+impl FileUndo {
+    /// Volta o arquivo ao que era (ou o apaga, se foi criado). Um arquivo que outra pessoa editou depois não é tocado.
+    pub fn restore(&self) -> anyhow::Result<()> {
+        let (abs, written) = match self {
+            Self::Created { abs, written } | Self::Edited { abs, written, .. } => (abs, written),
+        };
+        match std::fs::read_to_string(abs) {
+            Ok(current) if &current == written => match self {
+                Self::Created { .. } => Ok(std::fs::remove_file(abs)?),
+                Self::Edited { old, .. } => write_atomic(abs, old),
+            },
+            Ok(_) => anyhow::bail!("{} foi editado depois da alteração; não mexi nele", abs.display()),
+            Err(e) if matches!(self, Self::Created { .. }) && e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => anyhow::bail!("{}: {e}", abs.display()),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Created { abs, .. } | Self::Edited { abs, .. } => abs,
+        }
+    }
+}
+
+/// Uma alteração calculada e ainda não gravada.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Planned {
+    /// Caminho como o usuário o vê (relativo à raiz).
+    pub rel: String,
+    pub diff: String,
+    abs: PathBuf,
+    old: Option<String>,
+    new_text: String,
+}
+
+fn write_atomic(abs: &Path, text: &str) -> anyhow::Result<()> {
+    let mut tmp = abs.as_os_str().to_owned();
+    tmp.push(".gemfix-tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, text)?;
+    if let Ok(meta) = std::fs::metadata(abs) {
+        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    }
+    std::fs::rename(&tmp, abs)?;
+    Ok(())
+}
+
+fn make_diff(rel: &str, old: &str, new: &str) -> String {
+    similar::TextDiff::from_lines(old, new).unified_diff().context_radius(3).header(&format!("a/{rel}"), &format!("b/{rel}")).to_string()
+}
+
+fn plan(root: &Path, raw: &str, new_text: String, edit_of: Option<String>) -> Result<Planned, String> {
+    if new_text.len() > MAX_WRITE_BYTES {
+        return Err(format!("conteúdo grande demais ({} bytes; o limite é {MAX_WRITE_BYTES})", new_text.len()));
+    }
+    if let Some(kind) = safety::find_secret(&new_text) {
+        return Err(format!("o conteúdo parece ter {kind}; não gravei"));
+    }
+    let abs = resolve(root, raw)?;
+    let old = match edit_of {
+        Some(old) => Some(old),
+        None => match std::fs::read_to_string(&abs) {
+            Ok(t) => Some(t),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("não consegui ler {raw}: {e}")),
+        },
+    };
+    let rel = safety::clean_relative(raw).map_err(|e| e.to_string())?.display().to_string();
+    let diff = make_diff(&rel, old.as_deref().unwrap_or(""), &new_text);
+    Ok(Planned { rel, diff, abs, old, new_text })
+}
+
+pub fn plan_write(root: &Path, args: &Value) -> Result<Planned, String> {
+    let path = str_arg(args, "path").map_err(|e| e.text)?;
+    let content = str_arg(args, "content").map_err(|e| e.text)?;
+    plan(root, path, content.to_string(), None)
+}
+
+pub fn plan_edit(root: &Path, args: &Value) -> Result<Planned, String> {
+    let path = str_arg(args, "path").map_err(|e| e.text)?;
+    let old = str_arg(args, "old").map_err(|e| e.text)?;
+    let new = str_arg(args, "new").map_err(|e| e.text)?;
+    if old.is_empty() {
+        return Err("`old` está vazio".into());
+    }
+    let abs = resolve(root, path)?;
+    let current = std::fs::read_to_string(&abs).map_err(|e| format!("não consegui ler {path}: {e}"))?;
+    match current.matches(old).count() {
+        0 => Err(format!("não encontrei o trecho `old` em {path}; leia o arquivo de novo e copie o trecho exato")),
+        1 => plan(root, path, current.replacen(old, new, 1), Some(current)),
+        n => Err(format!("o trecho `old` aparece {n} vezes em {path}; use um trecho maior, que apareça uma vez só")),
+    }
+}
+
+/// Grava o plano. Falha se o arquivo mudou desde que foi planejado.
+pub fn commit(planned: Planned) -> anyhow::Result<FileUndo> {
+    let Planned { abs, old, new_text, rel, .. } = planned;
+    let current = match std::fs::read_to_string(&abs) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => anyhow::bail!("{rel}: {e}"),
+    };
+    if current != old {
+        anyhow::bail!("{rel} mudou depois da proposta; peça de novo");
+    }
+    if let Some(parent) = abs.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    write_atomic(&abs, &new_text)?;
+    Ok(match old {
+        None => FileUndo::Created { abs, written: new_text },
+        Some(old) => FileUndo::Edited { abs, old, written: new_text },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,5 +405,81 @@ mod tests {
     fn tool_defs_tem_as_seis_ferramentas() {
         let names: Vec<String> = tool_defs().into_iter().map(|t| t.name).collect();
         assert_eq!(names, ["read", "glob", "grep", "write", "edit", "bash"]);
+    }
+
+    #[test]
+    fn write_arquivo_novo_gera_diff_so_de_adicoes_e_so_grava_no_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = plan_write(dir.path(), &json!({ "path": "pasta/novo.txt", "content": "oi\n" })).unwrap();
+        assert!(p.diff.contains("+oi"), "{}", p.diff);
+        assert!(!p.diff.contains("\n-oi"), "{}", p.diff);
+        assert!(!dir.path().join("pasta/novo.txt").exists());
+        let undo = commit(p).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("pasta/novo.txt")).unwrap(), "oi\n");
+        assert!(matches!(undo, FileUndo::Created { .. }));
+    }
+
+    #[test]
+    fn write_existente_mostra_diff_e_so_grava_no_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "velho\n").unwrap();
+        let p = plan_write(dir.path(), &json!({ "path": "a.txt", "content": "novo\n" })).unwrap();
+        assert!(p.diff.contains("-velho") && p.diff.contains("+novo"), "{}", p.diff);
+        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "velho\n");
+        let undo = commit(p).unwrap();
+        assert!(matches!(undo, FileUndo::Edited { .. }));
+        undo.restore().unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "velho\n");
+    }
+
+    #[test]
+    fn edit_troca_um_trecho_unico() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "um dois tres\n").unwrap();
+        let p = plan_edit(dir.path(), &json!({ "path": "a.txt", "old": "dois", "new": "2" })).unwrap();
+        commit(p).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "um 2 tres\n");
+    }
+
+    #[test]
+    fn edit_old_ausente_ou_repetido_e_erro() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "x x\n").unwrap();
+        let ausente = plan_edit(dir.path(), &json!({ "path": "a.txt", "old": "y", "new": "z" })).unwrap_err();
+        assert!(ausente.contains("não encontrei"), "{ausente}");
+        let repetido = plan_edit(dir.path(), &json!({ "path": "a.txt", "old": "x", "new": "z" })).unwrap_err();
+        assert!(repetido.contains("2 vezes"), "{repetido}");
+    }
+
+    #[test]
+    fn restore_remove_arquivo_criado() {
+        let dir = tempfile::tempdir().unwrap();
+        let undo = commit(plan_write(dir.path(), &json!({ "path": "n.txt", "content": "a" })).unwrap()).unwrap();
+        undo.restore().unwrap();
+        assert!(!dir.path().join("n.txt").exists());
+    }
+
+    #[test]
+    fn restore_nao_toca_arquivo_editado_depois() {
+        let dir = tempfile::tempdir().unwrap();
+        let undo = commit(plan_write(dir.path(), &json!({ "path": "n.txt", "content": "a" })).unwrap()).unwrap();
+        fs::write(dir.path().join("n.txt"), "outra pessoa").unwrap();
+        assert!(undo.restore().is_err());
+        assert_eq!(fs::read_to_string(dir.path().join("n.txt")).unwrap(), "outra pessoa");
+    }
+
+    #[test]
+    fn write_recusa_conteudo_com_segredo() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = plan_write(dir.path(), &json!({ "path": "a.txt", "content": "api_key: 'abcdefghijklmnopqrstu'" })).unwrap_err();
+        assert!(err.contains("credencial"), "{err}");
+    }
+
+    #[test]
+    fn write_recusa_caminho_fora_e_conteudo_enorme() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(plan_write(dir.path(), &json!({ "path": "../x.txt", "content": "a" })).is_err());
+        let big = "a".repeat(MAX_WRITE_BYTES + 1);
+        assert!(plan_write(dir.path(), &json!({ "path": "g.txt", "content": big })).is_err());
     }
 }

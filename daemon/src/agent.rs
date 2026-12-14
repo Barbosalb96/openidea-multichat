@@ -86,8 +86,48 @@ pub struct Session {
     pub tokens_received: usize,
     /// Alterações mantidas, da mais antiga à mais nova (para `/undo`).
     pub backups: Vec<Backup>,
+    /// Arquivos criados ou editados pelas ferramentas do agente, do mais antigo ao mais novo.
+    pub file_undo: Vec<crate::tools::FileUndo>,
+    /// Qual das duas pilhas (`backups` ou `file_undo`) recebeu a alteração mais recente.
+    pub undo_order: Vec<UndoKind>,
     /// Ctrl-C: o ciclo para entre uma etapa e outra, nunca no meio de gravar e verificar.
     pub cancel: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndoKind {
+    /// Uma correção do `/fix` (`Session.backups`).
+    Fix,
+    /// Um arquivo das ferramentas (`Session.file_undo`).
+    Files,
+}
+
+impl Session {
+    pub fn push_file_undo(&mut self, undo: crate::tools::FileUndo) {
+        self.file_undo.push(undo);
+        self.undo_order.push(UndoKind::Files);
+    }
+
+    /// Desfaz a alteração mais recente, de onde ela veio. `None`: nada a desfazer. Se falhar, ela continua na fila.
+    pub fn undo_last(&mut self) -> Option<Result<()>> {
+        let kind = *self.undo_order.last()?;
+        let result = match kind {
+            UndoKind::Fix => self.backups.last().map(|b| b.restore()),
+            UndoKind::Files => self.file_undo.last().map(|u| u.restore()),
+        };
+        let Some(result) = result else {
+            self.undo_order.pop(); // fila e pilha fora de sincronia: descarta a marca
+            return self.undo_last();
+        };
+        if result.is_ok() {
+            self.undo_order.pop();
+            match kind {
+                UndoKind::Fix => drop(self.backups.pop()),
+                UndoKind::Files => drop(self.file_undo.pop()),
+            }
+        }
+        Some(result)
+    }
 }
 
 impl Default for Session {
@@ -100,6 +140,8 @@ impl Default for Session {
             tokens_sent: 0,
             tokens_received: 0,
             backups: Vec::new(),
+            file_undo: Vec::new(),
+            undo_order: Vec::new(),
             cancel: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -457,6 +499,7 @@ pub async fn run(opts: &Options, bridge: &Bridge, session: &mut Session, ui: &mu
             report.applied += 1;
             session.cache.insert(&task, text);
             session.backups.push(outcome.backup);
+            session.undo_order.push(UndoKind::Fix);
         }
     }
 
@@ -465,4 +508,28 @@ pub async fn run(opts: &Options, bridge: &Bridge, session: &mut Session, ui: &mu
     report.tokens_received = session.tokens_received - start_received;
     ui.event(Event::Done(&report));
     Ok(report)
+}
+
+#[cfg(test)]
+mod undo_tests {
+    use super::*;
+    use crate::tools::{commit, plan_write};
+    use serde_json::json;
+
+    #[test]
+    fn undo_last_desfaz_o_mais_recente_primeiro() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Session::default();
+        assert!(s.undo_last().is_none());
+        let a = commit(plan_write(dir.path(), &json!({ "path": "a.txt", "content": "a" })).unwrap()).unwrap();
+        s.push_file_undo(a);
+        let b = commit(plan_write(dir.path(), &json!({ "path": "b.txt", "content": "b" })).unwrap()).unwrap();
+        s.push_file_undo(b);
+        assert!(s.undo_last().unwrap().is_ok());
+        assert!(dir.path().join("a.txt").exists() && !dir.path().join("b.txt").exists());
+        assert_eq!(s.file_undo.len(), 1);
+        assert!(s.undo_last().unwrap().is_ok());
+        assert!(!dir.path().join("a.txt").exists());
+        assert!(s.undo_last().is_none());
+    }
 }
