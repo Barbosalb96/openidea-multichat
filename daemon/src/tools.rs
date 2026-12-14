@@ -326,6 +326,36 @@ pub fn commit(planned: Planned) -> anyhow::Result<FileUndo> {
     })
 }
 
+pub const BASH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Roda `command` com `sh -c` na raiz. A saída (stdout e stderr juntos) vem depois de `exit N`. Passou de `timeout`, mata.
+pub async fn bash_with(root: &Path, command: &str, timeout: std::time::Duration) -> ToolOutput {
+    let child = tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(timeout, child).await {
+        Err(_) => err(format!("tempo limite: o comando passou de {}s e foi interrompido", timeout.as_secs_f32().max(0.0).round())),
+        Ok(Err(e)) => err(format!("não consegui rodar o comando: {e}")),
+        Ok(Ok(o)) => {
+            let code = o.status.code().unwrap_or(-1);
+            let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&o.stderr));
+            ToolOutput { text: format!("exit {code}\n{}", cut(text.trim_end(), MAX_OUTPUT_CHARS)), is_error: code != 0 }
+        }
+    }
+}
+
+pub async fn bash(root: &Path, args: &Value) -> ToolOutput {
+    match str_arg(args, "command") {
+        Ok(c) => bash_with(root, c, BASH_TIMEOUT).await,
+        Err(e) => e,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,5 +511,33 @@ mod tests {
         assert!(plan_write(dir.path(), &json!({ "path": "../x.txt", "content": "a" })).is_err());
         let big = "a".repeat(MAX_WRITE_BYTES + 1);
         assert!(plan_write(dir.path(), &json!({ "path": "g.txt", "content": big })).is_err());
+    }
+
+    #[tokio::test]
+    async fn bash_devolve_saida_e_codigo() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = bash_with(dir.path(), "echo oi; echo erro >&2; exit 3", BASH_TIMEOUT).await;
+        assert!(out.text.starts_with("exit 3"), "{}", out.text);
+        assert!(out.text.contains("oi") && out.text.contains("erro"), "{}", out.text);
+        assert!(out.is_error);
+        let ok = bash_with(dir.path(), "pwd", BASH_TIMEOUT).await;
+        assert!(ok.text.starts_with("exit 0") && !ok.is_error, "{}", ok.text);
+    }
+
+    #[tokio::test]
+    async fn bash_mata_no_tempo_limite() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = std::time::Instant::now();
+        let out = bash_with(dir.path(), "sleep 5", std::time::Duration::from_millis(200)).await;
+        assert!(out.is_error && out.text.contains("tempo limite"), "{}", out.text);
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    }
+
+    #[tokio::test]
+    async fn bash_trunca_saida_grande() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = bash_with(dir.path(), "yes | head -c 100000", BASH_TIMEOUT).await;
+        assert!(out.text.contains("[gemfix: cortado"), "{}", &out.text[..50]);
+        assert!(out.text.chars().count() < MAX_OUTPUT_CHARS + 200);
     }
 }
