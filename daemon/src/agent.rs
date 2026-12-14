@@ -82,6 +82,8 @@ pub struct Session {
     pub primed: bool,
     /// O usuário respondeu "todas" a uma confirmação.
     pub approve_all: bool,
+    /// O Gemini já recebeu o texto que ensina as ferramentas nesta sessão.
+    pub tools_primed: bool,
     pub tokens_sent: usize,
     pub tokens_received: usize,
     /// Alterações mantidas, da mais antiga à mais nova (para `/undo`).
@@ -137,6 +139,7 @@ impl Default for Session {
             cache: PromptCache::default(),
             primed: false,
             approve_all: false,
+            tools_primed: false,
             tokens_sent: 0,
             tokens_received: 0,
             backups: Vec::new(),
@@ -182,6 +185,8 @@ pub enum Event<'a> {
     Rejected { reason: &'a str },
     Verdict { verdict: Verdict, before: usize, after: usize, reverted: bool, backup: &'a Path },
     Skipped { item: &'a str, reason: &'a str },
+    /// O agente vai usar uma ferramenta.
+    Tool { name: &'a str, summary: &'a str },
     Done(&'a Report),
 }
 
@@ -210,13 +215,13 @@ fn blocking<T>(f: impl FnOnce() -> T) -> T {
     tokio::task::block_in_place(f)
 }
 
-enum Asked {
+pub(crate) enum Asked {
     Answer(Answer),
     Failed(BridgeError),
     Cancelled,
 }
 
-async fn ask_cancellable(bridge: &Bridge, prompt: &str, timeout: Duration, cancel: &AtomicBool) -> Asked {
+pub(crate) async fn ask_cancellable(bridge: &Bridge, prompt: &str, timeout: Duration, cancel: &AtomicBool) -> Asked {
     let wait_cancel = async {
         while !cancel.load(Ordering::SeqCst) {
             tokio::time::sleep(Duration::from_millis(100)).await;

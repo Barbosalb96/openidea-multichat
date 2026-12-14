@@ -130,6 +130,7 @@ impl Ui for TermUi {
                 }
             }
             Event::Skipped { item, reason } => self.detail(&format!("{} {}: {reason}", self.yellow("pulado"), item)),
+            Event::Tool { name, summary } => self.detail(&format!("{} {name} {}", self.cyan("▸"), self.dim(summary))),
             Event::Done(report) => self.summary(report),
         }
     }

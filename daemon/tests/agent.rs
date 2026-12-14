@@ -38,6 +38,7 @@ impl Ui for TestUi {
             Event::Rejected { reason } => format!("rejected {reason}"),
             Event::Verdict { verdict, reverted, .. } => format!("verdict {verdict:?} reverted={reverted}"),
             Event::Skipped { reason, .. } => format!("skipped {reason}"),
+            Event::Tool { name, .. } => format!("tool {name}"),
             Event::Done(_) => "done".into(),
         };
         self.log.push(line);

@@ -383,6 +383,42 @@ pub fn gate(mode: ApprovalMode, tool: &str, rel: Option<&Path>, auto_allow: &[Pa
     }
 }
 
+/// Heredocs de shell na resposta (`cat << 'EOF' > arquivo`): o Gemini às vezes os escreve em vez de chamar `write`.
+/// Viram chamadas `write`, que passam pela mesma aprovação.
+pub fn parse_heredocs(text: &str) -> Vec<crate::api::Call> {
+    let unquote = |t: &str| t.trim_matches(|c| c == '\'' || c == '"').to_string();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut calls = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let tokens: Vec<&str> = lines[i].split_whitespace().collect();
+        i += 1;
+        if tokens.first() != Some(&"cat") || tokens.iter().any(|t| t.starts_with(">>")) {
+            continue;
+        }
+        let Some(h) = tokens.iter().position(|t| t.starts_with("<<")) else { continue };
+        let dash = tokens[h].starts_with("<<-");
+        let attached = tokens[h].trim_start_matches("<<").trim_start_matches('-');
+        let Some(delim) = (if attached.is_empty() { tokens.get(h + 1).copied() } else { Some(attached) }).map(unquote).filter(|d| !d.is_empty()) else { continue };
+        let path = tokens.iter().enumerate().find_map(|(k, t)| match *t {
+            ">" => tokens.get(k + 1).map(|p| unquote(p)),
+            t if t.starts_with('>') => Some(unquote(&t[1..])),
+            _ => None,
+        });
+        let Some(path) = path.filter(|p| !p.is_empty() && !p.starts_with('<')) else { continue };
+        let end = lines[i..].iter().position(|l| if dash { l.trim_start_matches('\t') == delim } else { *l == delim });
+        let Some(end) = end else { continue };
+        let mut content = String::new();
+        for l in &lines[i..i + end] {
+            content.push_str(if dash { l.trim_start_matches('\t') } else { l });
+            content.push('\n');
+        }
+        calls.push(crate::api::Call { name: "write".into(), arguments: serde_json::json!({ "path": path, "content": content }) });
+        i += end + 1;
+    }
+    calls
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,5 +634,40 @@ mod tests {
     #[test]
     fn gate_ferramenta_desconhecida_nega() {
         assert!(matches!(gate(ApprovalMode::Auto, "rm", None, &[]), Gate::Deny(_)));
+    }
+
+    fn writes(text: &str) -> Vec<(String, String)> {
+        parse_heredocs(text)
+            .into_iter()
+            .map(|c| {
+                assert_eq!(c.name, "write");
+                (c.arguments["path"].as_str().unwrap().to_string(), c.arguments["content"].as_str().unwrap().to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn heredoc_com_redirecao_depois_do_delimitador() {
+        let text = "Crie assim:\n```bash\ncat << 'EOF' > public/index.php\n<?php\necho 1;\nEOF\n```\n";
+        assert_eq!(writes(text), [("public/index.php".to_string(), "<?php\necho 1;\n".to_string())]);
+    }
+
+    #[test]
+    fn heredoc_com_cat_redirecionado_antes() {
+        let text = "cat > \"src/a.txt\" <<EOF\num\ndois\nEOF";
+        assert_eq!(writes(text), [("src/a.txt".to_string(), "um\ndois\n".to_string())]);
+    }
+
+    #[test]
+    fn heredoc_varios_arquivos_e_texto_no_meio() {
+        let text = "cat <<'A' > um.txt\n1\nA\nagora o outro\ncat <<-B > dois.txt\n\t2\n\tB\n";
+        assert_eq!(writes(text), [("um.txt".to_string(), "1\n".to_string()), ("dois.txt".to_string(), "2\n".to_string())]);
+    }
+
+    #[test]
+    fn heredoc_sem_fim_append_e_texto_comum_sao_ignorados() {
+        assert!(writes("cat << 'EOF' > a.txt\nsem fim\n").is_empty());
+        assert!(writes("cat << 'EOF' >> a.txt\nx\nEOF\n").is_empty());
+        assert!(writes("use cat para ver o arquivo; o > é redirecionamento").is_empty());
     }
 }
