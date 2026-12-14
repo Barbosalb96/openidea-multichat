@@ -25,13 +25,15 @@ const HELP: &str = "\
 Comandos:
   /fix [arquivo[:linha]]   corrige os erros (do projeto, de um arquivo ou de um trecho)
   /check                   lista os erros do cargo check, sem enviar nada
-  /undo                    desfaz a última alteração que o agente manteve
+  /undo                    desfaz a última alteração (arquivos do /fix ou do agente)
   /mode [dry-run|confirm|auto]   mostra ou muda o modo de aprovação
   /status                  conexão, modo, projeto e tokens da sessão
   /help                    esta ajuda
   /quit                    sai (ou Ctrl-D)
 
-Qualquer outro texto é enviado como pergunta ao Gemini.
+Qualquer outro texto vai ao agente: o Gemini lê o projeto, cria e edita arquivos e roda
+comandos com as ferramentas (read, glob, grep, write, edit, bash). Você aprova cada
+alteração; bash sempre pergunta. /undo desfaz arquivos, mas não comandos já executados.
 Ctrl-C interrompe um /fix entre uma etapa e outra, sem deixar nada pela metade.";
 
 impl App {
@@ -39,6 +41,11 @@ impl App {
         let mut opts = self.opts.clone();
         opts.target = target;
         agent::run(&opts, &self.bridge, &mut self.session, &mut self.ui).await
+    }
+
+    /// Um pedido ao agente: o Gemini lê, cria, edita e roda comandos com as ferramentas, com a sua aprovação.
+    pub async fn agent(&mut self, text: &str) -> Result<String, crate::bridge::BridgeError> {
+        crate::agent_loop::run_agent(&self.opts, &self.bridge, &mut self.session, &mut self.ui, text).await
     }
 
     /// Pergunta avulsa: devolve só a resposta.
@@ -93,7 +100,7 @@ impl App {
         }
         u.detail(&format!("tentativas por erro: {}, contexto: {} linhas", self.opts.max_attempts, self.opts.slice.max_context_lines));
         u.detail(&format!("tokens na sessão: ~{} enviados, ~{} recebidos", self.session.tokens_sent, self.session.tokens_received));
-        u.detail(&format!("alterações que dá para desfazer: {}", self.session.undo_order.len()));
+        u.detail(&format!("alterações que dá para desfazer (arquivos): {}", self.session.undo_order.len()));
         u.detail(&format!("configuração: {}", self.config_path.display()));
     }
 
@@ -176,8 +183,8 @@ impl App {
     /// `false` para sair.
     async fn dispatch(&mut self, line: &str) -> bool {
         let Some(command) = line.strip_prefix('/') else {
-            self.ui.step("Perguntando ao Gemini");
-            match agent::ask_free(&self.bridge, &mut self.session, &mut self.ui, line, self.opts.ask_timeout).await {
+            self.ui.step("Enviando ao Gemini");
+            match self.agent(line).await {
                 Ok(answer) => println!("\n{answer}"),
                 Err(e) => self.ui.error(&e.to_string()),
             }

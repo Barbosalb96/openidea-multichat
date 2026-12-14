@@ -196,3 +196,17 @@ async fn primeiro_prompt_manda_usar_write_e_nao_heredoc() {
     let p = &ext.prompts()[0];
     assert!(p.contains("Nunca escreva comandos") && p.contains("cat << EOF"), "{p}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn app_agent_usa_o_laco_com_a_ui_do_terminal() {
+    let env = env(ApprovalMode::Confirm).await;
+    std::fs::write(env.dir.path().join("a.txt"), "conteudo-do-arquivo").unwrap();
+    let ext = connect(&env, |_, n| match n {
+        0 => call(r#"{"name":"read","arguments":{"path":"a.txt"}}"#),
+        _ => "O arquivo diz algo.".into(),
+    });
+    let mut app = gemfix::repl::App { opts: env.opts.clone(), bridge: env.bridge, session: Session::default(), ui: gemfix::ui::TermUi::new(), config_path: env.dir.path().join("config.toml") };
+    let out = app.agent("o que tem em a.txt?").await.unwrap();
+    assert_eq!(out, "O arquivo diz algo.");
+    assert!(ext.prompts()[1].contains("conteudo-do-arquivo"));
+}

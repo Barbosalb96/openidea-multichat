@@ -331,6 +331,17 @@ gemfix token                  # imprime só o token (gemfix token | pbcopy)
 gemfix opencode               # abre o opencode (TUI) usando o Gemini do site (veja abaixo)
 ```
 
+### O agente na sessão (criar arquivos e rodar comandos)
+
+Na sessão (`gemfix`), qualquer texto que não comece com `/` vai ao agente. O Gemini lê o projeto, cria e edita arquivos e roda comandos pelas ferramentas `read`, `glob`, `grep`, `write`, `edit` e `bash`. Ele executa as ferramentas por conta própria: não precisa colar `cat << EOF > arquivo` no terminal. Se o Gemini escrever um heredoc assim mesmo, o gemfix o converte em `write`.
+
+- Ler é livre, só dentro do projeto. `.env`, `.pem`, `.key` e arquivos com credenciais nunca são lidos nem enviados.
+- `write` e `edit` mostram o diff e seguem o `/mode`: em `confirm` perguntam sempre; em `auto` gravam sozinhos só nas pastas da allowlist (`src` por padrão); em `dry-run` nada é gravado.
+- `bash` sempre pergunta (em `dry-run` nem roda), com tempo limite de 60 s e saída cortada em 8.000 caracteres.
+- `/undo` desfaz arquivos criados e editados (uma alteração por vez, da mais recente). **Comandos já executados não são desfeitos.**
+- Cada pedido faz até 25 idas e vindas ao Gemini; cada uma conta na cota do Gemini do site.
+- `gemfix ask` continua sendo uma pergunta simples, sem ferramentas.
+
 Opções: `-C DIR` (projeto), `--max-attempts N` (padrão 3), `--max-context-lines N` (padrão 120), `--port N`, `--mock`. O `gemfix fix` sai com código 0 quando não sobram erros e 1 quando sobram, então serve em scripts.
 
 **Como o ciclo funciona:** roda o `cargo check`, recorta o item de cada erro, agrupa os erros do mesmo item num pedido só e envia ao Gemini. A resposta é validada, aplicada só naquele item e verificada com o `cargo check` de novo. Se os erros não diminuíram, a alteração é desfeita e a próxima tentativa leva só o erro novo e o motivo de a anterior ter falhado. O formato da resposta é enviado uma vez por sessão, e assinaturas já enviadas não se repetem. Se o Gemini pedir mais contexto (`<<<PRECISO_DE>>>`), o agente mostra o pedido e pula aquele item.
