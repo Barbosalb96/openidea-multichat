@@ -144,7 +144,9 @@ pub fn find_secret(text: &str) -> Option<&'static str> {
     if text.contains("PRIVATE KEY-----") {
         return Some("chave privada");
     }
-    let checks: [(&str, usize, &dyn Fn(char) -> bool, &'static str); 9] = [
+    // prefixo, tamanho mínimo do resto, quais caracteres o resto aceita, nome do segredo
+    type Check<'a> = (&'a str, usize, &'a dyn Fn(char) -> bool, &'static str);
+    let checks: [Check; 9] = [
         ("AKIA", 16, &upper, "chave AWS"),
         ("ghp_", 30, &token, "token GitHub"),
         ("gho_", 30, &token, "token GitHub"),

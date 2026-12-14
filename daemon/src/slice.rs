@@ -686,7 +686,7 @@ fn select<'a>(
                     refs.methods.contains(&e.name)
                         || hinted
                         || (refs.idents.contains(&e.name)
-                            && e.owner.as_deref().is_some_and(|o| mentioned(o)))
+                            && e.owner.as_deref().is_some_and(&mentioned))
                 }
             };
             hit.then_some((hinted, e))

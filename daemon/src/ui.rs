@@ -67,7 +67,7 @@ impl TermUi {
         if let Some(why) = &r.aborted {
             self.error(&format!("Parei: {why}. Restam {} erro(s).", r.remaining));
         } else if r.initial == 0 {
-            println!("{} {}", self.green("✔"), "Nenhum erro: o projeto compila.");
+            println!("{} Nenhum erro: o projeto compila.", self.green("✔"));
         } else if r.remaining == 0 {
             println!("{} {}", self.green("✔"), self.bold(&format!("Pronto: {fixed} erro(s) corrigido(s).")));
         } else {

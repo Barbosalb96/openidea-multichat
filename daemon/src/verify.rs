@@ -138,6 +138,8 @@ impl Attempts {
 }
 
 #[cfg(test)]
+// `&[a.clone()]` lê melhor nos testes que `slice::from_ref(&a)`.
+#[allow(clippy::cloned_ref_to_slice_refs)]
 mod tests {
     use super::*;
     use crate::apply::plan_changes;

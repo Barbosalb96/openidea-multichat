@@ -302,7 +302,11 @@ fn build_tasks(opts: &Options, diags: &[Diagnostic]) -> (Vec<Task>, Vec<(Diagnos
 }
 
 fn skip(ui: &mut dyn Ui, skipped: &mut HashSet<ErrKey>, report: &mut Report, item: &str, diags: &[Diagnostic], reason: &str) {
-    let fresh = diags.iter().fold(false, |acc, d| skipped.insert(key(d)) || acc);
+    // Registra TODAS as chaves (um `any` pararia na primeira nova).
+    let mut fresh = false;
+    for d in diags {
+        fresh |= skipped.insert(key(d));
+    }
     if fresh {
         ui.event(Event::Skipped { item, reason });
         report.skipped.push((item.to_string(), reason.to_string()));
