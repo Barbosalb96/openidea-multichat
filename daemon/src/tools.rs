@@ -22,6 +22,12 @@ pub struct ToolOutput {
 /// Caminho absoluto e canônico de `raw` dentro de `root`. Recusa `..`, absolutos, symlinks que saem da raiz e segredos.
 /// O arquivo pode ainda não existir (para `write`): então vale o pai.
 pub fn resolve(root: &Path, raw: &str) -> Result<PathBuf, String> {
+    resolve_with_rel(root, raw).map(|(abs, _)| abs)
+}
+
+/// Como `resolve`, e devolve também o caminho relativo **real** (com symlinks resolvidos): é ele que vale para segredos,
+/// para a política do `/mode` e para o que o usuário vê, não o que o Gemini digitou.
+pub fn resolve_with_rel(root: &Path, raw: &str) -> Result<(PathBuf, PathBuf), String> {
     let rel = safety::clean_relative(raw).map_err(|e| e.to_string())?;
     if safety::is_secret_path(&rel) {
         return Err(format!("arquivo com possíveis segredos (nunca é lido nem alterado): {raw}"));
@@ -45,10 +51,13 @@ pub fn resolve(root: &Path, raw: &str) -> Result<PathBuf, String> {
         base.push(&missing);
     }
     let abs = base;
-    if !abs.starts_with(&root) {
+    let Ok(real_rel) = abs.strip_prefix(&root).map(Path::to_path_buf) else {
         return Err(format!("caminho fora do projeto: {raw}"));
+    };
+    if safety::is_secret_path(&real_rel) {
+        return Err(format!("arquivo com possíveis segredos (nunca é lido nem alterado): {raw}"));
     }
-    Ok(abs)
+    Ok((abs, real_rel))
 }
 
 fn err(text: impl Into<String>) -> ToolOutput {
@@ -174,7 +183,7 @@ pub fn grep(root: &Path, args: &Value) -> ToolOutput {
         Ok(r) => r,
         Err(e) => return err(format!("raiz inacessível: {e}")),
     };
-    let start = match args.get("path").and_then(Value::as_str) {
+    let start = match args.get("path").and_then(Value::as_str).filter(|p| !matches!(p.trim(), "" | "." | "./")) {
         Some(p) => match resolve(&root, p) {
             Ok(a) => a,
             Err(e) => return err(e),
@@ -270,7 +279,7 @@ fn plan(root: &Path, raw: &str, new_text: String, edit_of: Option<String>) -> Re
     if let Some(kind) = safety::find_secret(&new_text) {
         return Err(format!("o conteúdo parece ter {kind}; não gravei"));
     }
-    let abs = resolve(root, raw)?;
+    let (abs, real_rel) = resolve_with_rel(root, raw)?;
     let old = match edit_of {
         Some(old) => Some(old),
         None => match std::fs::read_to_string(&abs) {
@@ -279,7 +288,7 @@ fn plan(root: &Path, raw: &str, new_text: String, edit_of: Option<String>) -> Re
             Err(e) => return Err(format!("não consegui ler {raw}: {e}")),
         },
     };
-    let rel = safety::clean_relative(raw).map_err(|e| e.to_string())?.display().to_string();
+    let rel = real_rel.display().to_string();
     let diff = make_diff(&rel, old.as_deref().unwrap_or(""), &new_text);
     Ok(Planned { rel, diff, abs, old, new_text })
 }
@@ -329,23 +338,56 @@ pub fn commit(planned: Planned) -> anyhow::Result<FileUndo> {
 
 pub const BASH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Roda `command` com `sh -c` na raiz. A saída (stdout e stderr juntos) vem depois de `exit N`. Passou de `timeout`, mata.
+/// Lê o fluxo até o fim, guardando só os primeiros `keep` bytes (o resto é lido e descartado, sem ocupar memória).
+async fn drain(stream: Option<impl tokio::io::AsyncRead + Unpin>, keep: usize) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    let mut kept = Vec::new();
+    let Some(mut stream) = stream else { return kept };
+    let mut buf = [0u8; 8192];
+    while let Ok(n) = stream.read(&mut buf).await {
+        if n == 0 {
+            break;
+        }
+        let room = keep.saturating_sub(kept.len());
+        kept.extend_from_slice(&buf[..n.min(room)]);
+    }
+    kept
+}
+
+/// Roda `command` com `sh -c` na raiz. A saída (stdout e stderr juntos) vem depois de `exit N`. Passou de `timeout`,
+/// mata e devolve o que já saiu. Só os primeiros caracteres da saída ficam na memória.
 pub async fn bash_with(root: &Path, command: &str, timeout: std::time::Duration) -> ToolOutput {
-    let child = tokio::process::Command::new("sh")
+    use std::process::Stdio;
+    let keep = MAX_OUTPUT_CHARS * 4;
+    let mut child = match tokio::process::Command::new("sh")
         .arg("-c")
         .arg(command)
         .current_dir(root)
-        .stdin(std::process::Stdio::null())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
-        .output();
-    match tokio::time::timeout(timeout, child).await {
-        Err(_) => err(format!("tempo limite: o comando passou de {}s e foi interrompido", timeout.as_secs_f32().max(0.0).round())),
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return err(format!("não consegui rodar o comando: {e}")),
+    };
+    let (out, errs) = (child.stdout.take(), child.stderr.take());
+    let (out_task, err_task) = (tokio::spawn(drain(out, keep)), tokio::spawn(drain(errs, keep)));
+    let status = tokio::time::timeout(timeout, child.wait()).await;
+    let timed_out = status.is_err();
+    if timed_out {
+        let _ = child.kill().await;
+    }
+    let mut text = String::from_utf8_lossy(&out_task.await.unwrap_or_default()).into_owned();
+    text.push_str(&String::from_utf8_lossy(&err_task.await.unwrap_or_default()));
+    let body = cut(text.trim_end(), MAX_OUTPUT_CHARS);
+    match status {
+        Err(_) => err(format!("tempo limite: o comando passou de {}s e foi interrompido\n{body}", timeout.as_secs_f32().round())),
         Ok(Err(e)) => err(format!("não consegui rodar o comando: {e}")),
-        Ok(Ok(o)) => {
-            let code = o.status.code().unwrap_or(-1);
-            let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
-            text.push_str(&String::from_utf8_lossy(&o.stderr));
-            ToolOutput { text: format!("exit {code}\n{}", cut(text.trim_end(), MAX_OUTPUT_CHARS)), is_error: code != 0 }
+        Ok(Ok(st)) => {
+            let code = st.code().unwrap_or(-1);
+            ToolOutput { text: format!("exit {code}\n{body}"), is_error: code != 0 }
         }
     }
 }
@@ -405,7 +447,7 @@ pub fn parse_heredocs(text: &str) -> Vec<crate::api::Call> {
             t if t.starts_with('>') => Some(unquote(&t[1..])),
             _ => None,
         });
-        let Some(path) = path.filter(|p| !p.is_empty() && !p.starts_with('<')) else { continue };
+        let Some(path) = path.filter(|p| !p.is_empty() && !p.starts_with('<') && !p.contains(['$', '`'])) else { continue };
         let end = lines[i..].iter().position(|l| if dash { l.trim_start_matches('\t') == delim } else { *l == delim });
         let Some(end) = end else { continue };
         let mut content = String::new();
@@ -669,5 +711,51 @@ mod tests {
         assert!(writes("cat << 'EOF' > a.txt\nsem fim\n").is_empty());
         assert!(writes("cat << 'EOF' >> a.txt\nx\nEOF\n").is_empty());
         assert!(writes("use cat para ver o arquivo; o > é redirecionamento").is_empty());
+    }
+
+    #[test]
+    fn read_nao_segue_symlink_interno_para_segredo() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(".env"), "DB_PASS=hunter2\n").unwrap();
+        std::os::unix::fs::symlink(dir.path().join(".env"), dir.path().join("cfg")).unwrap();
+        let out = read(dir.path(), &json!({ "path": "cfg" }));
+        assert!(out.is_error && out.text.contains("segredo") && !out.text.contains("hunter2"), "{}", out.text);
+        let g = grep(dir.path(), &json!({ "pattern": "hunter2", "path": "cfg" }));
+        assert!(!g.text.contains("hunter2"), "{}", g.text);
+    }
+
+    #[test]
+    fn plan_usa_o_destino_real_do_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("Cargo.toml"), "[package]\n").unwrap();
+        std::os::unix::fs::symlink("../Cargo.toml", dir.path().join("src/l")).unwrap();
+        let p = plan_write(dir.path(), &json!({ "path": "src/l", "content": "x\n" })).unwrap();
+        assert_eq!(p.rel, "Cargo.toml");
+        let allow = [PathBuf::from("src")];
+        assert_eq!(gate(ApprovalMode::Auto, "write", Some(Path::new(&p.rel)), &allow), Gate::Ask);
+    }
+
+    #[tokio::test]
+    async fn bash_no_tempo_limite_devolve_a_saida_parcial_sem_acumular() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = bash_with(dir.path(), "yes", std::time::Duration::from_millis(300)).await;
+        assert!(out.is_error && out.text.contains("tempo limite"), "{}", &out.text[..60.min(out.text.len())]);
+        assert!(out.text.contains("y\ny\ny"), "falta a saída parcial");
+        assert!(out.text.chars().count() < MAX_OUTPUT_CHARS * 4 + 300);
+    }
+
+    #[test]
+    fn grep_aceita_ponto_como_a_raiz() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "achei\n").unwrap();
+        let out = grep(dir.path(), &json!({ "pattern": "achei", "path": "." }));
+        assert!(!out.is_error && out.text.contains("a.txt:1: achei"), "{}", out.text);
+    }
+
+    #[test]
+    fn heredoc_com_variavel_ou_substituicao_no_caminho_e_ignorado() {
+        assert!(writes("cat > $DIR/a.txt <<EOF\nx\nEOF\n").is_empty());
+        assert!(writes("cat > `pwd`/a.txt <<EOF\nx\nEOF\n").is_empty());
     }
 }

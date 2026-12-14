@@ -12,7 +12,7 @@ use crate::safety;
 use crate::tools::{self, Gate, ToolOutput};
 
 /// Teto de idas e vindas ao Gemini por pedido.
-pub const MAX_LOOP_ROUNDS: usize = 25;
+pub const MAX_LOOP_ROUNDS: usize = 10;
 
 /// Dito ao Gemini uma vez por sessão, junto com a descrição das ferramentas.
 const AGENT_RULES: &str = "Você executa as ferramentas você mesmo: para criar ou alterar arquivos use `write` e `edit`, e para comandos use `bash`. Nunca escreva comandos como `cat << EOF > arquivo` (nem blocos bash) para o usuário rodar. O usuário aprova cada alteração no terminal dele.";
@@ -89,7 +89,6 @@ pub async fn run_agent(opts: &Options, bridge: &Bridge, session: &mut Session, u
     } else {
         format!("{}\n\n{AGENT_RULES}\n\n[Mensagem do usuário]\n{request}", tools_prompt(&defs))
     };
-    session.tools_primed = true;
     let mut last_text = String::new();
 
     for _ in 0..MAX_LOOP_ROUNDS {
@@ -103,6 +102,7 @@ pub async fn run_agent(opts: &Options, bridge: &Bridge, session: &mut Session, u
             Asked::Failed(e) => return Err(e),
             Asked::Cancelled => return Err(BridgeError::Disconnected),
         };
+        session.tools_primed = true; // só depois de o Gemini responder: se o envio falhou, as ferramentas vão de novo
         let received = estimate_tokens(&answer.text);
         session.tokens_sent += tokens;
         session.tokens_received += received;

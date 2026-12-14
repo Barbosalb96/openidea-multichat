@@ -153,11 +153,12 @@ impl Ui for TermUi {
     }
 
     fn approve(&mut self, approval: &Approval<'_>) -> bool {
-        println!("{} {}", self.yellow("●"), self.bold(approval.title));
-        if approval.detail.contains("\n--- ") || approval.detail.starts_with("--- ") {
-            self.print_diff(approval.detail);
+        let (title, detail) = (escape_control(approval.title), escape_control(approval.detail));
+        println!("{} {}", self.yellow("●"), self.bold(&title));
+        if detail.contains("\n--- ") || detail.starts_with("--- ") {
+            self.print_diff(&detail);
         } else {
-            for line in approval.detail.lines() {
+            for line in detail.lines() {
                 println!("    {line}");
             }
         }
@@ -173,6 +174,21 @@ impl Ui for TermUi {
     }
 }
 
+/// Texto do Gemini que vai ao terminal sem poder esconder nada: `\r`, ESC e outros controles viram texto visível.
+pub fn escape_control(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' | '\t' => out.push(c),
+            '\r' => out.push_str("\\r"),
+            '\x1b' => out.push_str("\\x1b"),
+            c if c.is_control() => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Para `gemfix ask`: só a resposta vai para a saída; os avisos vão para o stderr.
 pub struct QuietUi;
 
@@ -185,5 +201,15 @@ impl Ui for QuietUi {
 
     fn confirm(&mut self, _: &ChangeSet) -> Confirm {
         Confirm::No
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escape_control;
+
+    #[test]
+    fn escape_control_mostra_o_que_o_terminal_esconderia() {
+        assert_eq!(escape_control("ls\r rm -rf x\x1b[2K\tok\nfim"), "ls\\r rm -rf x\\x1b[2K\tok\nfim");
     }
 }

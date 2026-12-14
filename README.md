@@ -339,7 +339,7 @@ Na sessão (`gemfix`), qualquer texto que não comece com `/` vai ao agente. O G
 - `write` e `edit` mostram o diff e seguem o `/mode`: em `confirm` perguntam sempre; em `auto` gravam sozinhos só nas pastas da allowlist (`src` por padrão); em `dry-run` nada é gravado.
 - `bash` sempre pergunta (em `dry-run` nem roda), com tempo limite de 60 s e saída cortada em 8.000 caracteres.
 - `/undo` desfaz arquivos criados e editados (uma alteração por vez, da mais recente). **Comandos já executados não são desfeitos.**
-- Cada pedido faz até 25 idas e vindas ao Gemini; cada uma conta na cota do Gemini do site.
+- Cada pedido faz no máximo 10 idas e vindas ao Gemini (cada uma conta na cota do Gemini do site); o agente nunca usa o Gemini CLI nem a API.
 - `gemfix ask` continua sendo uma pergunta simples, sem ferramentas.
 
 Opções: `-C DIR` (projeto), `--max-attempts N` (padrão 3), `--max-context-lines N` (padrão 120), `--port N`, `--mock`. O `gemfix fix` sai com código 0 quando não sobram erros e 1 quando sobram, então serve em scripts.

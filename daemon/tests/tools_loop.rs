@@ -210,3 +210,20 @@ async fn app_agent_usa_o_laco_com_a_ui_do_terminal() {
     assert_eq!(out, "O arquivo diz algo.");
     assert!(ext.prompts()[1].contains("conteudo-do-arquivo"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn falha_no_primeiro_envio_nao_desliga_as_ferramentas() {
+    let mut env = env(ApprovalMode::Confirm).await;
+    let ext = {
+        let s: Script = Arc::new(|p, _| if p.contains("primeiro") { MockAction::Silent } else { MockAction::Complete("ok".into()) });
+        MockExtension::spawn(env.bridge.url(), s, MockOptions::default())
+    };
+    let mut ui = TestUi::default();
+    env.opts.ask_timeout = Duration::from_millis(300);
+    let first = run_agent(&env.opts, &env.bridge, &mut env.session, &mut ui, "primeiro").await;
+    env.opts.ask_timeout = Duration::from_secs(10);
+    assert!(first.is_err());
+    go(&mut env, &mut ui, "de novo").await;
+    let prompts = ext.prompts();
+    assert!(prompts.last().unwrap().contains("[Ferramentas]"), "{prompts:?}");
+}
