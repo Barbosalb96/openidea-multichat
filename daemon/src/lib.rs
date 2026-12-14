@@ -16,6 +16,7 @@ pub mod repl;
 pub mod response;
 pub mod safety;
 pub mod slice;
+pub mod tools;
 pub mod ui;
 pub mod verify;
 pub mod watch;
