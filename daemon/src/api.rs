@@ -999,6 +999,64 @@ fn heredoc_calls(text: &str, tools: &[ToolDef]) -> Vec<Call> {
         .collect()
 }
 
+/// Blocos de shell que o Gemini manda o USUÁRIO rodar ("execute no terminal: ```bash ...```") viram UMA chamada da
+/// ferramenta de shell do cliente por bloco (o cliente pede aprovação, como sempre). As partes com heredoc ficam de fora:
+/// já viram `write`.
+fn shell_block_calls(text: &str, tools: &[ToolDef]) -> Vec<Call> {
+    let Some(shell) = tools.iter().find(|t| ["bash", "shell"].iter().any(|n| t.name.eq_ignore_ascii_case(n))) else { return Vec::new() };
+    let Some(arg) = shell.params.iter().find(|p| p.name == "command" || p.name == "cmd").map(|p| p.name.clone()) else { return Vec::new() };
+    if !tells_user_to_run(text) {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let mut calls = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let Some(lang) = lines[i].trim_start().strip_prefix("```") else {
+            i += 1;
+            continue;
+        };
+        let lang = lang.trim().to_lowercase();
+        let start = i + 1;
+        let Some(end) = lines[start..].iter().position(|l| l.trim_start().starts_with("```")).map(|e| start + e) else { break };
+        i = end + 1;
+        if !matches!(lang.as_str(), "bash" | "sh" | "shell" | "zsh" | "console" | "terminal") {
+            continue;
+        }
+        let mut kept: Vec<&str> = Vec::new();
+        let mut heredoc_end: Option<String> = None;
+        for line in &lines[start..end] {
+            if let Some(delim) = &heredoc_end {
+                if line.trim() == delim {
+                    heredoc_end = None;
+                }
+                continue;
+            }
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("cat") && trimmed.contains("<<") {
+                let after = trimmed.split_once("<<").map_or("", |(_, a)| a).trim_start_matches('-').trim_start();
+                let delim = after.split_whitespace().next().unwrap_or("").trim_matches(|c| c == '\'' || c == '"');
+                if !delim.is_empty() {
+                    heredoc_end = Some(delim.to_string());
+                    continue;
+                }
+            }
+            kept.push(line.strip_prefix("$ ").unwrap_or(line));
+        }
+        let command = kept.join("\n").trim().to_string();
+        if !command.is_empty() {
+            calls.push(Call { name: shell.name.clone(), arguments: json!({ arg.clone(): command }) });
+        }
+    }
+    calls
+}
+
+/// O texto manda o usuário rodar comandos?
+fn tells_user_to_run(text: &str) -> bool {
+    let t = text.to_lowercase();
+    ["execute ", "execute:", "rode ", "rode:", "rodar ", "no terminal", "no seu terminal", "na raiz do projeto", "run the ", "run this", "in your terminal"].iter().any(|p| t.contains(p))
+}
+
 /// Blocos de código com o caminho de um arquivo NOVO (comentário na 1ª linha, ou `arquivo: caminho` antes do bloco) viram
 /// chamadas de escrita. Arquivos que já existem ficam de fora: um trecho parcial poderia substituir o arquivo inteiro.
 fn file_block_calls(text: &str, tools: &[ToolDef], root: &std::path::Path) -> Vec<Call> {
@@ -1083,9 +1141,14 @@ fn finish(raw: String, visible: String, mut calls: Vec<Call>, tools: &[ToolDef],
     let written: Vec<String> = calls.iter().flat_map(|c| c.arguments.as_object().into_iter().flat_map(|o| o.values().filter_map(|v| v.as_str().map(str::to_string)))).collect();
     let extra = heredoc_calls(&raw, tools).into_iter().filter(|c| !c.arguments.as_object().is_some_and(|o| o.values().any(|v| v.as_str().is_some_and(|p| written.iter().any(|w| w == p)))));
     calls.extend(extra);
+    // Depois de escrever os arquivos, os comandos que o Gemini mandou o usuário rodar (o cliente pede aprovação).
+    let commands: Vec<Call> = shell_block_calls(&raw, tools).into_iter().filter(|c| !calls.iter().any(|k| k.name == c.name && k.arguments == c.arguments)).collect();
+    calls.extend(commands);
     if calls.is_empty() {
         calls = file_block_calls(&raw, tools, root);
     }
+    // "Não tenho acesso, rode você mesmo…" junto de chamadas que o gemfix vai fazer só confunde quem lê.
+    let visible = if !calls.is_empty() && looks_like_refusal(&visible) { String::new() } else { visible };
     Reply { raw, visible, calls }
 }
 
@@ -1538,5 +1601,56 @@ mod tests {
         let paths: Vec<&str> = r.calls.iter().map(|c| c.arguments["filePath"].as_str().unwrap()).collect();
         assert_eq!(paths, ["b.txt", "a.txt"], "a chamada real de b.txt vale; o heredoc de b.txt é descartado");
         assert_eq!(r.calls[0], real);
+    }
+
+    fn write_and_bash_tools() -> Vec<ToolDef> {
+        let p = |name: &str, required: bool| Param { name: name.into(), kind: "string".into(), required };
+        vec![
+            ToolDef { name: "write".into(), description: "Escreve".into(), params: vec![p("filePath", true), p("content", true)] },
+            ToolDef { name: "bash".into(), description: "Roda".into(), params: vec![p("command", true), p("description", false)] },
+        ]
+    }
+
+    const PASTED: &str = "Não tenho acesso direto ao seu sistema de arquivos local nesta sessão — por isso você pode aplicar as alterações pelo terminal.\nExecute o script abaixo na raiz do projeto:\n```bash\ncat <<'EOF' > src/Migration.php\n<?php\nclass M {}\nEOF\n\nphp -r '\nforeach (glob(\"x/*.php\") as $f) { echo $f; }\n'\n\ndocker compose exec app php artisan migrate\n```\nSe der erro, cole a saída aqui.";
+
+    #[test]
+    fn commands_the_user_is_told_to_run_become_one_bash_call() {
+        let calls = shell_block_calls(PASTED, &write_and_bash_tools());
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0].name, "bash");
+        let cmd = calls[0].arguments["command"].as_str().unwrap();
+        assert!(cmd.starts_with("php -r '") && cmd.ends_with("docker compose exec app php artisan migrate"), "{cmd}");
+        assert!(!cmd.contains("cat <<") && !cmd.contains("class M"), "o heredoc já vira write: {cmd}");
+    }
+
+    #[test]
+    fn finish_writes_first_then_runs_and_drops_the_refusal_text() {
+        let tools = write_and_bash_tools();
+        let r = finish(PASTED.to_string(), PASTED.to_string(), vec![], &tools, std::path::Path::new("/nao/existe"));
+        let names: Vec<&str> = r.calls.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["write", "bash"]);
+        assert!(!r.visible.contains("Não tenho acesso"), "{}", r.visible);
+    }
+
+    #[test]
+    fn explanations_and_clients_without_a_shell_tool_run_nothing() {
+        let tools = write_and_bash_tools();
+        assert!(!tells_user_to_run("Para instalar, o comando é:\n```bash\nnpm i\n```"));
+        assert!(tells_user_to_run("Execute no terminal:\n```bash\nnpm i\n```"));
+        assert!(tells_user_to_run("Rode os comandos abaixo:"));
+        let explain = "Para instalar, o comando é:\n```bash\nnpm i\n```";
+        let r = finish(explain.to_string(), explain.to_string(), vec![], &tools, std::path::Path::new("/nao/existe"));
+        assert!(r.calls.is_empty());
+        assert!(shell_block_calls("Execute:\n```bash\nnpm i\n```", &write_tool("filePath")).is_empty());
+        // Blocos de outras linguagens não são comandos.
+        assert!(shell_block_calls("Execute:\n```php\necho 1;\n```", &tools).is_empty());
+    }
+
+    #[test]
+    fn shell_tool_is_found_by_name_and_argument_in_any_client() {
+        let p = |name: &str| Param { name: name.into(), kind: "string".into(), required: true };
+        let claude = vec![ToolDef { name: "Bash".into(), description: "x".into(), params: vec![p("command")] }];
+        let calls = shell_block_calls("Rode no terminal:\n```sh\n$ ls -la\n```", &claude);
+        assert_eq!(calls, [Call { name: "Bash".into(), arguments: json!({ "command": "ls -la" }) }]);
     }
 }
