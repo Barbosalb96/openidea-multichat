@@ -681,30 +681,25 @@ fn status_for(error: &BridgeError) -> (u16, &'static str) {
     }
 }
 
-async fn chat(state: &State, req: &Req, stream: &mut TcpStream) -> std::io::Result<()> {
-    let body: Value = match serde_json::from_slice(&req.body) {
-        Ok(v) => v,
-        Err(e) => return write_json(stream, 400, &error_body(&format!("JSON inválido: {e}"), "invalid_request_error")).await,
-    };
-    let Some(msgs) = body.get("messages").and_then(flatten).filter(|m| !m.is_empty()) else {
-        return write_json(stream, 400, &error_body("`messages` ausente ou inválido", "invalid_request_error")).await;
-    };
-    let streaming = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
-    // Depuração: `GEMFIX_DUMP=/pasta` grava cada pedido recebido (cuidado: tem o seu código e o prompt do cliente).
-    if let Some(dir) = std::env::var_os("GEMFIX_DUMP") {
-        let name = format!("req-{}-{}.json", now_secs(), req.body.len());
-        let _ = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(std::path::Path::new(&dir).join(name), &req.body));
-    }
+/// O resultado de um pedido ao Gemini, com as contagens que os dois formatos de resposta (OpenAI e Anthropic) mostram.
+struct Outcome {
+    reply: Reply,
+    prompt_tokens: usize,
+    completion_tokens: usize,
+}
 
+/// O miolo comum aos dois formatos: escolhe o que enviar (conversa nova ou só o que mudou), espera o Gemini e anota a
+/// conversa. `keepalive`: onde escrever (e o quê) a cada `KEEPALIVE` enquanto espera, para o cliente não achar que a
+/// conexão morreu. `Ok(None)`: o cliente foi embora esperando.
+async fn complete(state: &State, msgs: &[Flat], tools: &[ToolDef], mut keepalive: Option<(&mut TcpStream, &'static [u8])>) -> std::io::Result<Option<Result<Outcome, BridgeError>>> {
     // Uma conversa por vez: a trava vale até a resposta voltar, e o Gemini recebe um pedido de cada vez.
     let mut sessions = state.sessions.lock().await;
-    let key = conversation_key(&msgs);
+    let key = conversation_key(msgs);
     let sess = sessions.entry(key).or_default();
     let continuing = sess.started && msgs.len() > sess.sent && fingerprint(&msgs[..sess.sent]) == sess.fp;
     let delta: Vec<&Flat> = if continuing { msgs[sess.sent..].iter().filter(|m| m.role != "assistant").collect() } else { msgs.iter().collect() };
     let (continuing, delta) = if continuing && delta.is_empty() { (false, msgs.iter().collect()) } else { (continuing, delta) };
-    let tools = parse_tools(&body);
-    let tools_text = (!tools.is_empty()).then(|| tools_prompt(&tools));
+    let tools_text = (!tools.is_empty()).then(|| tools_prompt(tools));
     let attached = with_attachments(&delta, &state.cfg.root);
     let delta: Vec<&Flat> = attached.iter().collect();
     let prompt = render(&delta, !continuing, tools_text.as_deref());
@@ -714,17 +709,8 @@ async fn chat(state: &State, req: &Req, stream: &mut TcpStream) -> std::io::Resu
         eprintln!("→ pedido: ~{prompt_tokens} tokens, {} ({conv})", if continuing { "continua a conversa" } else { "conversa nova no Gemini" });
     }
 
-    let id = format!("chatcmpl-{:x}", now_secs() ^ key);
-    let created = now_secs();
-    if streaming {
-        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
-        stream.write_all(head.as_bytes()).await?;
-        stream.write_all(sse(&completion_chunk(&id, created, json!({ "role": "assistant", "content": "" }), None)).as_bytes()).await?;
-        stream.flush().await?;
-    }
-
     let chat = Chat { conv: Some(&conv), new_chat: Some(!continuing) };
-    let work = answer(&state.bridge, &prompt, state.cfg.ask_timeout, chat, &conv, &tools, &state.cfg.root);
+    let work = answer(&state.bridge, &prompt, state.cfg.ask_timeout, chat, &conv, tools, &state.cfg.root);
     tokio::pin!(work);
     let mut tick = tokio::time::interval(KEEPALIVE);
     tick.tick().await;
@@ -732,25 +718,62 @@ async fn chat(state: &State, req: &Req, stream: &mut TcpStream) -> std::io::Resu
         tokio::select! {
             r = &mut work => break r,
             _ = tick.tick() => {
-                // Sem isto, o cliente acha que a conexão morreu enquanto o Gemini pensa.
-                if streaming && stream.write_all(b": gemfix aguardando o Gemini\n\n").await.is_err() {
-                    return Ok(()); // o cliente foi embora
+                if let Some((stream, bytes)) = keepalive.as_mut() {
+                    if stream.write_all(bytes).await.is_err() {
+                        return Ok(None); // o cliente foi embora
+                    }
                 }
             }
         }
     };
 
-    match result {
+    Ok(Some(match result {
         Ok(reply) => {
             sess.started = true;
             // A resposta do assistente (texto ou chamadas) vira UMA mensagem no próximo pedido do cliente.
             sess.sent = msgs.len() + usize::from(!reply.visible.trim().is_empty() || !reply.calls.is_empty());
-            sess.fp = fingerprint(&msgs);
+            sess.fp = fingerprint(msgs);
             let completion_tokens = estimate_tokens(&reply.raw);
             if state.cfg.verbose {
                 let what = if reply.calls.is_empty() { String::new() } else { format!(", {} chamada(s): {}", reply.calls.len(), reply.calls.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")) };
                 eprintln!("← resposta: ~{completion_tokens} tokens{what}");
             }
+            Ok(Outcome { reply, prompt_tokens, completion_tokens })
+        }
+        Err(e) => {
+            if state.cfg.verbose {
+                eprintln!("✘ {e}");
+            }
+            Err(e)
+        }
+    }))
+}
+
+async fn chat(state: &State, req: &Req, stream: &mut TcpStream) -> std::io::Result<()> {
+    let body: Value = match serde_json::from_slice(&req.body) {
+        Ok(v) => v,
+        Err(e) => return write_json(stream, 400, &error_body(&format!("JSON inválido: {e}"), "invalid_request_error")).await,
+    };
+    let Some(msgs) = body.get("messages").and_then(flatten).filter(|m| !m.is_empty()) else {
+        return write_json(stream, 400, &error_body("`messages` ausente ou inválido", "invalid_request_error")).await;
+    };
+    let streaming = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    dump_request(req);
+    let tools = parse_tools(&body);
+
+    let id = format!("chatcmpl-{:x}", now_secs() ^ conversation_key(&msgs));
+    let created = now_secs();
+    if streaming {
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+        stream.write_all(head.as_bytes()).await?;
+        stream.write_all(sse(&completion_chunk(&id, created, json!({ "role": "assistant", "content": "" }), None)).as_bytes()).await?;
+        stream.flush().await?;
+    }
+    let keepalive = streaming.then_some((&mut *stream, &b": gemfix aguardando o Gemini\n\n"[..]));
+    let Some(result) = complete(state, &msgs, &tools, keepalive).await? else { return Ok(()) };
+
+    match result {
+        Ok(Outcome { reply, prompt_tokens, completion_tokens }) => {
             let usage = json!({ "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens, "total_tokens": prompt_tokens + completion_tokens });
             let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
             let calls: Vec<Value> = reply
@@ -791,9 +814,6 @@ async fn chat(state: &State, req: &Req, stream: &mut TcpStream) -> std::io::Resu
             }
         }
         Err(e) => {
-            if state.cfg.verbose {
-                eprintln!("✘ {e}");
-            }
             let (status, kind) = status_for(&e);
             let body = error_body(&e.to_string(), kind);
             if streaming {
@@ -804,6 +824,14 @@ async fn chat(state: &State, req: &Req, stream: &mut TcpStream) -> std::io::Resu
                 write_json(stream, status, &body).await
             }
         }
+    }
+}
+
+/// Depuração: `GEMFIX_DUMP=/pasta` grava cada pedido recebido (cuidado: tem o seu código e o prompt do cliente).
+fn dump_request(req: &Req) {
+    if let Some(dir) = std::env::var_os("GEMFIX_DUMP") {
+        let name = format!("req-{}-{}.json", now_secs(), req.body.len());
+        let _ = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(std::path::Path::new(&dir).join(name), &req.body));
     }
 }
 
