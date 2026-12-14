@@ -3,6 +3,7 @@
 //! Toda análise é local e determinística; só o problema mínimo vai à IA.
 
 pub mod agent;
+pub mod analyze;
 pub mod agent_loop;
 pub mod api;
 pub mod apply;

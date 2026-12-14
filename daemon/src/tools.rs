@@ -122,7 +122,7 @@ pub fn read(root: &Path, args: &Value) -> ToolOutput {
 const SKIP_DIRS: [&str; 3] = [".git", "target", "node_modules"];
 
 /// Os arquivos (caminhos relativos) sob `start`, respeitando `.gitignore` e sem segredos nem pastas de build.
-fn walk(root: &Path, start: &Path) -> Vec<PathBuf> {
+pub(crate) fn walk(root: &Path, start: &Path) -> Vec<PathBuf> {
     let walker = ignore::WalkBuilder::new(start)
         .require_git(false)
         .hidden(false)
