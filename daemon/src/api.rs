@@ -338,7 +338,9 @@ async fn handle_connection(state: &State, mut stream: TcpStream) -> std::io::Res
             write_json(&mut stream, 200, &json!({ "object": "list", "data": [model] })).await
         }
         ("POST", "/v1/chat/completions") => chat(state, &req, &mut stream).await,
-        (_, "/v1/models" | "/v1/chat/completions") => write_json(&mut stream, 405, &error_body("método não permitido", "invalid_request_error")).await,
+        ("POST", "/v1/messages") => messages(state, &req, &mut stream).await,
+        ("POST", "/v1/messages/count_tokens") => count_tokens(&req, &mut stream).await,
+        (_, "/v1/models" | "/v1/chat/completions" | "/v1/messages" | "/v1/messages/count_tokens") => write_json(&mut stream, 405, &error_body("método não permitido", "invalid_request_error")).await,
         _ => write_json(&mut stream, 404, &error_body("rota desconhecida", "not_found")).await,
     }
 }
@@ -827,6 +829,86 @@ async fn chat(state: &State, req: &Req, stream: &mut TcpStream) -> std::io::Resu
     }
 }
 
+fn anthropic_error(kind: &str, message: &str) -> Value {
+    crate::anthropic::error_json(kind, message)
+}
+
+/// A resposta do modelo "pequeno" do Claude Code (título, classificação): local, sem gastar o Gemini.
+const LOCAL_REPLY: &str = "ok";
+
+/// `/v1/messages`: o formato da Anthropic, para o Claude Code. Usa o mesmo miolo (`complete`) do `chat/completions`.
+async fn messages(state: &State, req: &Req, stream: &mut TcpStream) -> std::io::Result<()> {
+    use crate::anthropic;
+    let raw: Value = match serde_json::from_slice(&req.body) {
+        Ok(v) => v,
+        Err(e) => return write_json(stream, 400, &anthropic_error("invalid_request_error", &format!("JSON inválido: {e}"))).await,
+    };
+    let body = match anthropic::to_openai(&raw) {
+        Ok(b) => b,
+        Err(e) => return write_json(stream, 400, &anthropic_error("invalid_request_error", &e)).await,
+    };
+    let Some(msgs) = body.get("messages").and_then(flatten).filter(|m| !m.is_empty()) else {
+        return write_json(stream, 400, &anthropic_error("invalid_request_error", "`messages` vazio")).await;
+    };
+    dump_request(req);
+    let model = raw.get("model").and_then(Value::as_str).unwrap_or(MODEL_ID).to_string();
+    let streaming = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    let id = format!("msg_{:x}", now_secs() ^ conversation_key(&msgs));
+    let input_estimate = estimate_tokens(&body["messages"].to_string());
+
+    if model == anthropic::LOCAL_MODEL_ID {
+        if !streaming {
+            return write_json(stream, 200, &anthropic::message_json(&id, &model, LOCAL_REPLY, &[], input_estimate, 1)).await;
+        }
+        stream.write_all(SSE_HEAD.as_bytes()).await?;
+        for ev in anthropic::sse_events(&id, &model, LOCAL_REPLY, &[], input_estimate, 1) {
+            stream.write_all(ev.as_bytes()).await?;
+        }
+        return stream.flush().await;
+    }
+
+    if streaming {
+        stream.write_all(SSE_HEAD.as_bytes()).await?;
+        stream.write_all(anthropic::sse_start(&id, &model, input_estimate).as_bytes()).await?;
+        stream.flush().await?;
+    }
+    let tools = parse_tools(&body);
+    let keepalive = streaming.then_some((&mut *stream, anthropic::SSE_PING));
+    let Some(result) = complete(state, &msgs, &tools, keepalive).await? else { return Ok(()) };
+    match result {
+        Ok(Outcome { reply, prompt_tokens, completion_tokens }) => {
+            if streaming {
+                for ev in anthropic::sse_body(&id, &reply.visible, &reply.calls, completion_tokens) {
+                    stream.write_all(ev.as_bytes()).await?;
+                }
+                stream.flush().await
+            } else {
+                write_json(stream, 200, &anthropic::message_json(&id, &model, &reply.visible, &reply.calls, prompt_tokens, completion_tokens)).await
+            }
+        }
+        Err(e) => {
+            let (status, _) = status_for(&e);
+            let kind = if status == 400 { "invalid_request_error" } else { "api_error" };
+            let body = anthropic_error(kind, &e.to_string());
+            if streaming {
+                stream.write_all(format!("event: error\ndata: {body}\n\n").as_bytes()).await?;
+                stream.flush().await
+            } else {
+                write_json(stream, status, &body).await
+            }
+        }
+    }
+}
+
+/// `/v1/messages/count_tokens`: uma estimativa local (o Gemini não conta tokens).
+async fn count_tokens(req: &Req, stream: &mut TcpStream) -> std::io::Result<()> {
+    let raw: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+    let text = crate::anthropic::to_openai(&raw).map_or_else(|_| String::new(), |b| b["messages"].to_string());
+    write_json(stream, 200, &json!({ "input_tokens": estimate_tokens(&text).max(1) })).await
+}
+
+const SSE_HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+
 /// Depuração: `GEMFIX_DUMP=/pasta` grava cada pedido recebido (cuidado: tem o seu código e o prompt do cliente).
 fn dump_request(req: &Req) {
     if let Some(dir) = std::env::var_os("GEMFIX_DUMP") {
@@ -846,14 +928,16 @@ struct Reply {
 
 /// Heredocs de shell na resposta (`cat << 'EOF' > arquivo`) viram chamadas da ferramenta de escrita do cliente, com os
 /// nomes de argumento dela (`filePath` no opencode v1, `path` no v2). Sem ferramenta `write`, não converte nada.
-fn write_arg_names(tools: &[ToolDef]) -> Option<(String, String)> {
-    let write = tools.iter().find(|t| t.name == "write")?;
+/// (nome real da ferramenta de escrita, argumento do caminho, argumento do conteúdo). O nome vale sem distinguir
+/// maiúsculas: o opencode usa `write`, o Claude Code `Write`.
+fn write_arg_names(tools: &[ToolDef]) -> Option<(String, String, String)> {
+    let write = tools.iter().find(|t| t.name.eq_ignore_ascii_case("write"))?;
     let find = |names: &[&str]| write.params.iter().find(|p| names.contains(&p.name.as_str())).map(|p| p.name.clone());
-    Some((find(&["filePath", "path", "file_path", "file"])?, find(&["content", "contents", "text"])?))
+    Some((write.name.clone(), find(&["filePath", "path", "file_path", "file"])?, find(&["content", "contents", "text"])?))
 }
 
-fn write_call(names: &(String, String), path: &str, content: &str) -> Call {
-    Call { name: "write".into(), arguments: json!({ names.0.clone(): path, names.1.clone(): content }) }
+fn write_call(names: &(String, String, String), path: &str, content: &str) -> Call {
+    Call { name: names.0.clone(), arguments: json!({ names.1.clone(): path, names.2.clone(): content }) }
 }
 
 fn heredoc_calls(text: &str, tools: &[ToolDef]) -> Vec<Call> {

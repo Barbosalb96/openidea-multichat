@@ -403,3 +403,89 @@ async fn a_cited_path_is_analyzed_and_attached_to_the_request() {
     assert!(prompt.contains("analise loja por favor") && prompt.contains("src/Auth.php"), "{prompt}");
     assert!(!prompt.contains("hunter2"), "{prompt}");
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// /v1/messages (o formato da Anthropic, para o Claude Code)
+
+async fn messages(env: &Env, path: &str, body: Value) -> (u16, String, String) {
+    let t = env.token.clone();
+    http(env, "POST", path, Some(&t), None, Some(body)).await
+}
+
+fn claude_read_tool() -> Value {
+    json!({ "name": "Read", "description": "Lê um arquivo.", "input_schema": { "type": "object", "properties": { "file_path": { "type": "string" } }, "required": ["file_path"] } })
+}
+
+#[tokio::test]
+async fn messages_without_stream_returns_a_message() {
+    let env = env().await;
+    let _ext = connect(&env, script(|_, _| MockAction::Complete("Olá".into())));
+    let (status, _, body) = messages(&env, "/v1/messages?beta=true", json!({ "model": "gemini-web", "max_tokens": 100, "messages": [{ "role": "user", "content": "oi" }] })).await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["type"], "message");
+    assert_eq!(v["content"][0], json!({ "type": "text", "text": "Olá" }));
+    assert_eq!(v["stop_reason"], "end_turn");
+}
+
+#[tokio::test]
+async fn messages_stream_sends_the_events_in_order() {
+    let env = env().await;
+    let _ext = connect(&env, script(|_, _| MockAction::Complete("Olá".into())));
+    let (status, head, body) = messages(&env, "/v1/messages", json!({ "model": "gemini-web", "stream": true, "messages": [{ "role": "user", "content": "oi" }] })).await;
+    assert_eq!(status, 200);
+    assert!(head.to_lowercase().contains("text/event-stream"), "{head}");
+    let order: Vec<usize> = ["message_start", "content_block_start", "text_delta", "content_block_stop", "message_delta", "message_stop"].iter().map(|k| body.find(k).unwrap_or_else(|| panic!("falta {k}: {body}"))).collect();
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{body}");
+    assert!(body.contains("Olá"));
+}
+
+#[tokio::test]
+async fn messages_turns_a_tool_block_into_tool_use() {
+    let env = env().await;
+    let _ext = connect(&env, script(|_, _| MockAction::Complete("```tool\n{\"name\":\"Read\",\"arguments\":{\"file_path\":\"a.txt\"}}\n```".into())));
+    let (status, _, body) = messages(&env, "/v1/messages", json!({ "model": "gemini-web", "messages": [{ "role": "user", "content": "leia a.txt" }], "tools": [claude_read_tool()] })).await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["stop_reason"], "tool_use");
+    let block = v["content"].as_array().unwrap().iter().find(|b| b["type"] == "tool_use").unwrap();
+    assert_eq!((block["name"].as_str(), &block["input"]), (Some("Read"), &json!({ "file_path": "a.txt" })));
+}
+
+#[tokio::test]
+async fn messages_converts_a_heredoc_for_a_capitalized_write_tool() {
+    let env = env().await;
+    let _ext = connect(&env, script(|_, _| MockAction::Complete("Rode:\n```bash\ncat << 'EOF' > public/index.php\n<?php\nEOF\n```".into())));
+    let write = json!({ "name": "Write", "description": "Escreve.", "input_schema": { "type": "object", "properties": { "file_path": { "type": "string" }, "content": { "type": "string" } }, "required": ["file_path", "content"] } });
+    let (_, _, body) = messages(&env, "/v1/messages", json!({ "model": "gemini-web", "messages": [{ "role": "user", "content": "crie" }], "tools": [write] })).await;
+    let v: Value = serde_json::from_str(&body).unwrap();
+    let block = v["content"].as_array().unwrap().iter().find(|b| b["type"] == "tool_use").unwrap_or_else(|| panic!("{body}"));
+    assert_eq!(block["name"], "Write");
+    assert_eq!(block["input"], json!({ "file_path": "public/index.php", "content": "<?php\n" }));
+}
+
+#[tokio::test]
+async fn the_local_model_and_count_tokens_never_reach_gemini() {
+    let env = env().await;
+    let ext = connect(&env, script(|_, _| MockAction::Complete("não devia chegar".into())));
+    let (status, _, body) = messages(&env, "/v1/messages", json!({ "model": "gemfix-local", "messages": [{ "role": "user", "content": "dê um título" }] })).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["type"], "message");
+    let (status, _, body) = messages(&env, "/v1/messages/count_tokens", json!({ "model": "gemini-web", "messages": [{ "role": "user", "content": "um dois três" }] })).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(serde_json::from_str::<Value>(&body).unwrap()["input_tokens"].as_u64().unwrap() > 0);
+    assert_eq!(ext.calls(), 0);
+}
+
+#[tokio::test]
+async fn messages_needs_the_token_and_reports_errors_in_the_anthropic_shape() {
+    let env = env().await;
+    let (status, _, _) = http(&env, "POST", "/v1/messages", None, None, Some(json!({ "messages": [{ "role": "user", "content": "x" }] }))).await;
+    assert_eq!(status, 401);
+    let (status, _, body) = messages(&env, "/v1/messages", json!({ "model": "gemini-web", "messages": [{ "role": "user", "content": "x" }] })).await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["type"], "error");
+    let (status, _, body) = messages(&env, "/v1/messages", json!({ "model": "gemini-web" })).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["error"]["type"], "invalid_request_error");
+}
