@@ -579,7 +579,7 @@ pub fn tools_prompt(tools: &[ToolDef]) -> String {
         format!("```tool\n{}\n```", json!({ "name": t.name, "arguments": args }))
     });
     let mut out = format!(
-        "[Ferramentas] Você pode ler e alterar o projeto do usuário com as ferramentas abaixo. Para usar uma, escreva um bloco de código com a linguagem `tool` contendo JSON, assim:\n\n{}\n\nRegras: um bloco por chamada (pode haver vários seguidos). Depois dos blocos, não escreva mais nada e espere: o resultado vem na próxima mensagem. Não invente o conteúdo de arquivos: leia-os. Quando tiver o que precisa, responda ao usuário em texto normal, sem bloco `tool`. Nunca escreva comandos como `cat << EOF > arquivo` (nem blocos bash) para o usuário rodar: chame a ferramenta de escrita. Aplique as mudanças você mesmo com `edit` ou `write`; nunca peça para o usuário copiar e colar. Use apenas estas ferramentas, com estes nomes de argumento (obrigatórios marcados com *):\n",
+        "[Ferramentas] Você pode ler e alterar o projeto do usuário com as ferramentas abaixo. Para usar uma, escreva um bloco de código com a linguagem `tool` contendo JSON, assim:\n\n{}\n\nRegras: um bloco por chamada (pode haver vários seguidos). Depois dos blocos, não escreva mais nada e espere: o resultado vem na próxima mensagem. Não invente o conteúdo de arquivos: leia-os. Quando tiver o que precisa, responda ao usuário em texto normal, sem bloco `tool`. Nunca escreva comandos como `cat << EOF > arquivo` (nem blocos bash) para o usuário rodar: chame a ferramenta de escrita. Aplique as mudanças você mesmo com `edit` ou `write`; nunca peça para o usuário copiar e colar. Você tem acesso ao projeto só por estas ferramentas; nunca diga que não tem acesso nem peça arquivos ao usuário. Use apenas estas ferramentas, com estes nomes de argumento (obrigatórios marcados com *):\n",
         example.unwrap_or_default()
     );
     for t in tools {
@@ -1036,6 +1036,26 @@ fn finish(raw: String, visible: String, mut calls: Vec<Call>, tools: &[ToolDef],
     Reply { raw, visible, calls }
 }
 
+/// O Gemini do site às vezes diz que "não tem ferramentas" e pede para o usuário colar os arquivos, em vez de chamar a
+/// ferramenta: o opencode então encerra o turno sem fazer nada.
+fn looks_like_refusal(text: &str) -> bool {
+    let t = text.to_lowercase();
+    let no_access = ["não tenho ferramenta", "não tenho acesso", "não tenho como", "não consigo acessar", "não consigo ler", "não consigo ver", "sem acesso ao", "sem acesso a "];
+    let paste_verb = ["envie", "cole ", "copie", "mande", "compartilhe"];
+    let paste_object = ["conteúdo", "arquivo", "saída", "trecho"];
+    no_access.iter().any(|p| t.contains(p)) || (paste_verb.iter().any(|v| t.contains(v)) && paste_object.iter().any(|o| t.contains(o)))
+}
+
+/// Uma única correção, na mesma conversa, quando o Gemini se recusou a usar as ferramentas.
+async fn nudge(bridge: &Bridge, timeout: Duration, conv: &str, tools: &[ToolDef], root: &std::path::Path, original: Reply) -> Result<Reply, BridgeError> {
+    let text = "Você TEM acesso ao projeto do usuário pelas ferramentas descritas no início da conversa. Não diga que não tem acesso nem peça para o usuário enviar ou colar arquivos. Responda agora apenas com o bloco ```tool da ferramenta adequada (por exemplo, ler um arquivo, listar uma pasta, escrever um arquivo).";
+    let second = bridge.ask_in(text, timeout, Chat { conv: Some(conv), new_chat: Some(false) }).await?;
+    Ok(match parse_calls(&second.text, tools) {
+        Ok((visible, calls)) => finish(second.text, visible, calls, tools, root),
+        Err(_) => original,
+    })
+}
+
 /// Pergunta ao Gemini. Com ferramentas, confere o formato dos blocos ```tool; se estiverem errados, pede UMA correção
 /// na mesma conversa (o Gemini erra o formato de vez em quando) antes de desistir e devolver o texto como veio.
 async fn answer(bridge: &Bridge, prompt: &str, timeout: Duration, chat: Chat<'_>, conv: &str, tools: &[ToolDef], root: &std::path::Path) -> Result<Reply, BridgeError> {
@@ -1044,7 +1064,13 @@ async fn answer(bridge: &Bridge, prompt: &str, timeout: Duration, chat: Chat<'_>
         return Ok(Reply { visible: first.text.clone(), raw: first.text, calls: Vec::new() });
     }
     let why = match parse_calls(&first.text, tools) {
-        Ok((visible, calls)) => return Ok(finish(first.text, visible, calls, tools, root)),
+        Ok((visible, calls)) => {
+            let reply = finish(first.text, visible, calls, tools, root);
+            if reply.calls.is_empty() && looks_like_refusal(&reply.visible) {
+                return nudge(bridge, timeout, conv, tools, root, reply).await;
+            }
+            return Ok(reply);
+        }
         Err(why) => why,
     };
     let fix = format!("Sua chamada de ferramenta está inválida: {why}. Responda de novo apenas com o bloco ```tool corrigido (ou, se não precisa de ferramenta, só o texto da resposta).");
@@ -1353,7 +1379,8 @@ mod tests {
     fn the_tools_text_says_to_apply_changes_without_copy_and_paste() {
         let prompt = tools_prompt(&sample_tools());
         assert!(prompt.contains("copiar e colar"), "{prompt}");
-        assert!(prompt.len() < 2300, "{}", prompt.len());
+        assert!(prompt.contains("Você tem acesso ao projeto só por estas ferramentas; nunca diga que não tem acesso"), "{prompt}");
+        assert!(prompt.len() < 2400, "{}", prompt.len());
     }
 
     #[test]
@@ -1392,5 +1419,20 @@ mod tests {
         let (dir, tools) = blocks_env();
         assert!(file_block_calls("```rust\nfn main() {}\n```", &tools, dir.path()).is_empty());
         assert!(file_block_calls("```php\n// src/A.php\nx\n```", &sample_tools(), dir.path()).is_empty());
+    }
+
+    #[test]
+    fn refusals_to_use_the_tools_are_recognized() {
+        for yes in [
+            "Não tenho ferramentas de leitura de arquivos ou acesso ao sistema de arquivos neste ambiente.",
+            "Infelizmente não tenho acesso ao seu projeto. Envie o conteúdo do README.",
+            "Não consigo acessar os arquivos; cole aqui o conteúdo de package.json.",
+            "Como não tenho como ler a pasta, me mande a saída do `ls -la`.",
+        ] {
+            assert!(looks_like_refusal(yes), "{yes}");
+        }
+        for no in ["Pronto, criei o arquivo src/a.rs.", "O projeto usa Rust; o main.rs chama run().", "Não tenho certeza se isso compila, mas a lógica está certa.", ""] {
+            assert!(!looks_like_refusal(no), "{no}");
+        }
     }
 }

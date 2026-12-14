@@ -489,3 +489,31 @@ async fn messages_needs_the_token_and_reports_errors_in_the_anthropic_shape() {
     assert_eq!(status, 400, "{body}");
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["error"]["type"], "invalid_request_error");
 }
+
+#[tokio::test]
+async fn a_refusal_to_use_tools_gets_one_automatic_correction() {
+    let env = env().await;
+    let ext = connect(&env, script(|_, n| {
+        if n == 0 {
+            MockAction::Complete("Não tenho ferramentas de leitura de arquivos. Envie o conteúdo do README.".into())
+        } else {
+            MockAction::Complete("```tool\n{\"name\":\"read\",\"arguments\":{\"filePath\":\"README.md\"}}\n```".into())
+        }
+    }));
+    let (status, _, body) = chat_with_tools(&env, json!([{ "role": "user", "content": "resuma o projeto" }]), false).await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["choices"][0]["finish_reason"], "tool_calls", "{body}");
+    assert_eq!(v["choices"][0]["message"]["tool_calls"][0]["function"]["name"], "read");
+    assert_eq!(ext.calls(), 2);
+    assert!(ext.prompts()[1].contains("Você TEM"), "{}", ext.prompts()[1]);
+}
+
+#[tokio::test]
+async fn a_plain_answer_is_not_corrected() {
+    let env = env().await;
+    let ext = connect(&env, script(|_, _| MockAction::Complete("Pronto, é só isso.".into())));
+    let (_, _, body) = chat_with_tools(&env, json!([{ "role": "user", "content": "oi" }]), false).await;
+    assert_eq!(content_of(&body), "Pronto, é só isso.");
+    assert_eq!(ext.calls(), 1);
+}
