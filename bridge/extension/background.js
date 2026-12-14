@@ -9,7 +9,7 @@
 //
 // Nada aqui lê cookies, tokens ou qualquer coisa fora da página do Gemini.
 
-importScripts('modelo.js'); // regras de nomes de modelo (as mesmas que o content.js usa)
+importScripts('modelo.js', 'gemfix.js'); // nomes de modelo (os mesmos do content.js) e o cliente WebSocket do gemfix
 
 const PONTE = 'http://127.0.0.1:47831';
 const HOST = 'com.multichat.relay';
@@ -74,12 +74,23 @@ async function ponte(caminho, opcoes = {}) {
   return fetch(PONTE + caminho, opcoes);
 }
 
+/** Identifica esta extensão (este perfil do navegador) para o relay: dois navegadores com a extensão não se confundem. */
+let instanciaCache = null;
+async function instancia() {
+  if (instanciaCache) return instanciaCache;
+  const { instanciaId } = await chrome.storage.local.get('instanciaId');
+  if (instanciaId) return (instanciaCache = instanciaId);
+  const novo = (crypto.randomUUID && crypto.randomUUID()) || String(Date.now()) + Math.random().toString(16).slice(2);
+  await chrome.storage.local.set({ instanciaId: novo });
+  return (instanciaCache = novo);
+}
+
 async function dizerOla() {
   try {
     await ponte('/hello', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ version: chrome.runtime.getManifest().version }),
+      body: JSON.stringify({ version: chrome.runtime.getManifest().version, instance: await instancia() }),
     });
     await definirStatus({ ponte: true });
   } catch (e) {
@@ -88,6 +99,9 @@ async function dizerOla() {
 }
 
 async function enviarEvento(evento) {
+  // Pergunta do gemfix: os eventos vão pelo WebSocket dele, não pelo relay HTTP.
+  const canal = gfCanal(evento.id);
+  if (canal) return canal(evento);
   try {
     const resposta = await ponte('/event', {
       method: 'POST',
@@ -202,7 +216,7 @@ async function esperarPagina(abaId) {
   let r = await passo(abaId, { cmd: 'ping' });
   if (!(r && r.ok)) {
     try {
-      await chrome.scripting.executeScript({ target: { tabId: abaId }, files: ['modelo.js', 'content.js'] });
+      await chrome.scripting.executeScript({ target: { tabId: abaId }, files: ['seletores.js', 'modelo.js', 'content.js'] });
     } catch (e) {
       /* a página pode ainda estar carregando: o laço abaixo tenta de novo */
     }
@@ -215,7 +229,7 @@ async function esperarPagina(abaId) {
       try {
         await chrome.tabs.reload(abaId);
         await esperarCarregar(abaId);
-        await chrome.scripting.executeScript({ target: { tabId: abaId }, files: ['modelo.js', 'content.js'] });
+        await chrome.scripting.executeScript({ target: { tabId: abaId }, files: ['seletores.js', 'modelo.js', 'content.js'] });
       } catch (e) {
         /* continua tentando */
       }
@@ -229,6 +243,11 @@ async function esperarPagina(abaId) {
 let acordar = null;
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg && msg.target === 'multichat-bridge-bg' && msg.tipo === 'pagina' && acordar) acordar();
+  // O popup acordou este service worker (que dorme depois de ~30 s parado): conecta no gemfix agora, sem esperar o alarme.
+  if (msg && msg.target === 'multichat-bridge-bg' && msg.tipo === 'gemfix') {
+    if (msg.acao === 'reconectar') gfReconectar();
+    else gfConectar();
+  }
   return false;
 });
 
@@ -379,6 +398,14 @@ async function trocarModelo(abaId, alvo) {
   }
 }
 
+// A aba do Gemini é uma só: o plugin do OpenIDEA e o gemfix esperam a vez.
+let filaDeJobs = Promise.resolve();
+function emFila(tarefa) {
+  const resultado = filaDeJobs.then(tarefa, tarefa);
+  filaDeJobs = resultado.catch(() => {});
+  return resultado;
+}
+
 async function executar(job) {
   const inicio = Date.now();
   const titulo = (job.meta && job.meta.title) || '';
@@ -521,7 +548,7 @@ async function executar(job) {
       retrato = await passo(aba.id, { cmd: 'state', antes: inicioDaCaixa.antes });
       const agora = Date.now();
       if (!retrato.ok) return falhar('aba_fechada');
-      if (agora - inicio > LIMITE_TOTAL_MS) return falhar('tempo_esgotado');
+      if (agora - inicio > LIMITE_TOTAL_MS || (job.expirado && job.expirado())) return falhar('tempo_esgotado');
 
       if (retrato.erro && (!retrato.comecou || !retrato.texto || retrato.texto === retrato.erro.mensagem)) {
         return falhar(retrato.erro.codigo, retrato.erro.mensagem);
@@ -530,7 +557,11 @@ async function executar(job) {
       if (!retrato.comecou) {
         // Oculta, a página pode ter sido pausada pelo Chrome: mostra a janela (sem foco) e segue esperando.
         if (!reexibida && agora - inicio > 15000) reexibida = await reexibirJanela(aba.id);
-        if (agora - inicio > LIMITE_INICIO_MS + 20000) return falhar('nao_iniciou');
+        if (agora - inicio > LIMITE_INICIO_MS + 20000) {
+          // O que a página mostrava, para dizer onde travou: se a pergunta saiu e se o Gemini escreveu alguma coisa.
+          const visto = `pergunta enviada: ${enviado ? 'sim' : 'não (botão de enviar não achado)'}; caixa de mensagem: ${retrato.editor ? 'achada' : 'NÃO achada'}; respostas na página: ${inicioDaCaixa.antes} antes, ${retrato.quantidade} agora; gerando: ${retrato.gerando ? 'sim' : 'não'}`;
+          return falhar('nao_iniciou', `${DICAS.nao_iniciou}\n(${visto})`);
+        }
         continue;
       }
 
@@ -586,11 +617,11 @@ async function laco() {
         await dizerOla();
       }
       // POST, não GET: um POST sempre leva o Origin da extensão, que é como a ponte nos reconhece.
-      const resposta = await ponte('/job?wait=20000', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const resposta = await ponte('/job?wait=20000', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ instance: await instancia() }) });
       if (resposta.status === 200) {
         const job = await resposta.json();
         try {
-          await executar(job);
+          await emFila(() => executar(job));
         } catch (e) {
           await enviarEvento({ id: job.id, type: 'error', code: 'interno', message: 'Erro interno da extensão: ' + ((e && e.message) || e) });
           await definirStatus({ fase: 'erro', codigo: 'interno', mensagem: String((e && e.message) || e) });
@@ -608,11 +639,14 @@ async function laco() {
 chrome.runtime.onInstalled.addListener(() => {
   conectarHost();
   laco();
+  gfIniciar();
 });
 chrome.runtime.onStartup.addListener(() => {
   conectarHost();
   laco();
+  gfIniciar();
 });
 // O worker pode ser reiniciado a qualquer momento: garante que os dois estejam rodando sempre que ele acordar.
 conectarHost();
 laco();
+gfIniciar();

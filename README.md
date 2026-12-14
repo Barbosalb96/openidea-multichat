@@ -4,7 +4,7 @@ Um painel de chat único para vários modelos de IA dentro do [OpenIDEA](https:/
 
 Há também uma **ponte para o Gemini no site** (`gemini.google.com`): o plugin pode usar a sua própria conversa do Gemini, com a sua conta e o seu plano, sem chave de API.
 
-O projeto também traz o **gemfix**, um agente de linha de comando em Rust que lê os erros do `cargo check`, recorta só o código necessário e monta o pedido mínimo para a IA (veja [Agente gemfix](#agente-gemfix-corrigir-erros-do-cargo-check)). Ele está em construção: hoje faz o diagnóstico e monta o pedido, e a ligação com o Gemini vem nos próximos passos. Um resumo de tudo o que já funciona está em [VISAO-GERAL.md](VISAO-GERAL.md).
+O projeto também traz o **gemfix**, um agente de linha de comando em Rust que lê os erros do `cargo check`, recorta só o código necessário e monta o pedido mínimo para a IA (veja [Agente gemfix](#agente-gemfix-corrigir-erros-do-cargo-check)). Ele funciona como uma sessão de terminal parecida com a do Claude Code (`gemfix`, com comandos `/fix`, `/undo`...). Está em construção: o ciclo completo e a extensão do Chrome já se falam por WebSocket (testado de ponta a ponta com um Gemini simulado); falta o comando no plugin do OpenIDEA e um teste com o Gemini de verdade. Um resumo de tudo o que já funciona está em [VISAO-GERAL.md](VISAO-GERAL.md).
 
 O projeto tem estas partes, cada uma em uma linguagem:
 
@@ -13,7 +13,7 @@ O projeto tem estas partes, cada uma em uma linguagem:
 | Plugin | `src/`, `web/`, `plugin.toml`, `settings/` | Rust (compilado para WASM) + HTML/JS | O painel de chat e os provedores dentro do OpenIDEA |
 | Relay | `bridge/relay/relay.js` | Node.js | Servidor HTTP local em `127.0.0.1:47831` que faz ponte entre o plugin e o Chrome |
 | Extensão | `bridge/extension/` | JavaScript (Chrome MV3) | Digita a pergunta no Gemini, lê a resposta e devolve ao relay |
-| Agente gemfix | `daemon/` | Rust | Lê os erros do `cargo check` e monta o pedido mínimo para a IA (em construção) |
+| Agente gemfix | `daemon/` | Rust | CLI interativa que corrige os erros do `cargo check` com o mínimo de tokens (em construção) |
 | Scripts | `scripts/`, `bridge/*.sh` | sh | Instalação, build, diagnóstico e desinstalação |
 
 ## O que o plugin faz
@@ -133,6 +133,14 @@ Vários patches no mesmo arquivo viram **uma única alteração** (cada patch é
 - **Diagnóstico:** cada resposta do modo agente registra uma linha no log do OpenIDEA, como `multichat: agent: round=0 actions=1 errors=0 decision=read`. A decisão é `read`, `correct`, `propose` ou `finish`. Com `actions=0` e `decision=finish` numa resposta que prometia um arquivo, o modelo ignorou o formato.
 - Enquanto a resposta chega, as ações XML aparecem como *⏳ ação do agente…*; o conteúdo completo aparece quando ela termina.
 
+### Código colorido, botões e rolagem
+
+- **Código colorido.** Os blocos de código ganham cores de sintaxe sem biblioteca externa: Rust, JavaScript/TypeScript, JSON, Python, PHP, Java/Kotlin/C/Go, shell, SQL, CSS, HTML/XML, YAML/TOML e diff. A linguagem vem da marcação do bloco, do nome do arquivo ou, se faltar, do próprio código. A paleta acompanha o tema do IDE (claro ou escuro). Diffs, prévias do agente e blocos `SEARCH`/`REPLACE` têm linhas verdes (adicionadas) e vermelhas (removidas) de largura inteira. O texto do bloco não muda: **Copiar**, **Aplicar** e **Criar arquivo** usam exatamente o código original. Respostas com até 3 blocos de até 30 linhas já aparecem abertas; as maiores ficam recolhidas (*Expandir tudo* abre todas).
+- **Botões em destaque.** **Aplicar** é azul sólido com ✓; **Diff** e **Copiar** têm contorno e ícone; **Aceitar** é verde, **Rejeitar** vermelho e **Desfazer** âmbar. Todos têm estado de foco, passar o mouse e clique.
+- **Rolagem.** Quem está no fim da conversa acompanha a resposta enquanto ela chega. Quem sobe para ler **não é mais puxado de volta**: nem pelo texto que continua chegando, nem por outros redesenhos do painel (propostas, anexos, fim da resposta). Aparece um botão **Ir para o fim** (com o aviso "Resposta chegando" durante o streaming), e descer até o fim volta a acompanhar sozinho.
+
+`node scripts/test-painel.js` abre o painel num Chrome temporário e testa isso de verdade: texto dos blocos intacto, cores nos pixels da tela, botões e a rolagem durante o streaming (`--shots pasta` salva capturas). Sem o Chrome, é pulado.
+
 ### Histórico de conversas
 
 - Cada conversa é salva localmente e aparece na lista lateral. Você pode abrir, renomear e apagar uma conversa.
@@ -175,7 +183,14 @@ Vários patches no mesmo arquivo viram **uma única alteração** (cada patch é
 │       ├── apply.rs             troca só o item, gera o diff, faz backup e desfaz
 │       ├── verify.rs            roda o check de novo e decide se a alteração fica
 │       ├── safety.rs            allowlist de comandos, escrita só na raiz, filtro de segredos
-│       └── main.rs              comando provisório: mostra os pedidos
+│       ├── protocol.rs          mensagens JSON ask/answer/ping/pong/error
+│       ├── bridge.rs            servidor WebSocket para a extensão, com token, timeout e retry
+│       ├── mock.rs              extensão simulada para testes
+│       ├── agent.rs             o ciclo fechado: diagnostica, pede, aplica e verifica
+│       ├── cli.rs / config.rs   linha de comando (clap) e arquivo de configuração
+│       ├── repl.rs / ui.rs      sessão interativa e saída colorida no terminal
+│       ├── watch.rs             observa os arquivos e corrige a cada alteração
+│       └── main.rs              ponto de entrada
 ├── scripts/                     build, instalação, diagnóstico e desinstalação do plugin
 │   ├── iniciar.sh               inicia tudo: gemfix, plugin no OpenIDEA e Chrome com a ponte
 │   └── test-bridge.js           testes da ponte sem o Gemini (relay e nomes de modelo)
@@ -235,9 +250,12 @@ Ele está sendo construído por etapas. O que já funciona e tem testes:
 | Resposta | `response.rs` | Extrai só os blocos `<<<ARQUIVO caminho="..." item="...">>> ... <<<FIM>>>` e ignora o resto |
 | Aplicação | `apply.rs` | Troca só o item devolvido, valida o código com `syn`, gera o diff e, no modo CLI, grava com backup em `target/gemfix-backup/` |
 | Verificação | `verify.rs` | Roda o check de novo: a alteração fica se os erros diminuíram e é desfeita se piorou ou não mudou (até 3 tentativas por erro) |
+| Bridge | `bridge.rs`, `protocol.rs`, `mock.rs` | Servidor WebSocket só em `127.0.0.1` com token de sessão. Manda `ask`, espera `answer` com timeout e repete as falhas recuperáveis. Vigia a conexão com `ping`/`pong`. Tem uma extensão simulada para testar sem Chrome |
 | Segurança | `safety.rs` | Só executa `cargo check`, `clippy`, `test` e `fmt --check`, sem shell. Só grava em `.rs` dentro do projeto. Bloqueia arquivos e textos com segredos |
 
-**O que ainda não existe:** a conversa com o Gemini (bridge por WebSocket), o ciclo fechado e a CLI completa (`fix`, `watch`, `ask`, `status`), os ajustes da extensão e o comando no plugin. Por isso, hoje o `gemfix` **só mostra o pedido que iria ao Gemini**: não envia nada e não altera nenhum arquivo. O `apply` e o `verify` existem como biblioteca, ainda não ligados ao comando.
+| Ciclo e CLI | `agent.rs`, `cli.rs`, `repl.rs`, `watch.rs` | Liga tudo: diagnostica, pede ao Gemini, aplica, verifica e tenta de novo. Sessão interativa, `fix`, `watch`, `ask` e `status` |
+
+**O que ainda não existe:** o comando no plugin do OpenIDEA e um teste com o Gemini de verdade (a extensão e o `gemfix` se falam de verdade nos testes, mas o Gemini do site é simulado, e o HTML dele muda sem aviso). Com `--mock` nada é corrigido: o Gemini de demonstração devolve o trecho sem mudanças.
 
 ### Instalar
 
@@ -247,47 +265,153 @@ Precisa só do Rust (`rustup`). Não precisa do OpenIDEA, do Node nem do Chrome 
 git clone https://github.com/Barbosalb96/openidea-multichat.git
 cd openidea-multichat/daemon
 cargo build --release        # gera daemon/target/release/gemfix
-cargo test                   # 63 testes; alguns rodam o cargo de verdade num projeto temporário
+cargo test                   # 131 testes; alguns rodam o cargo, o WebSocket e o HTTP de verdade
 ```
 
 Para usar o modo clippy no futuro, instale o componente: `rustup component add clippy`.
 
 ### Usar
 
+Entre na pasta do projeto Rust que você quer corrigir e abra a sessão com `gemfix` (veja logo abaixo como instalar o comando):
+
+**Para chamar de qualquer pasta**, instale o binário em `~/.cargo/bin` (que o Rust já põe no seu `PATH`):
+
 ```sh
-# dentro de daemon/
-cargo run --release -- /caminho/do/projeto-rust
-
-# ou, se compilou: daemon/target/release/gemfix /caminho/do/projeto-rust
-# sem argumento, usa a pasta atual
+cargo install --path daemon --locked   # a partir da raiz do repositório
+cd /qualquer/projeto-rust && gemfix    # abre a sessão no projeto da pasta atual
+gemfix -C ~/outro-projeto fix          # ou indique o projeto com -C
 ```
 
-Saída de exemplo, num projeto com dois erros na mesma função:
+Depois de atualizar o código, rode o mesmo `cargo install` de novo para trocar o binário. Para remover: `cargo uninstall gemfix`. (Sem instalar, também dá para usar `cargo run --release -- -C /caminho/do/projeto` dentro de `daemon/`.)
+
+Você vê uma sessão parecida com a do Claude Code:
 
 ```
-2 erro(s) em 1 pedido(s)
-### pedido 1 (~232 tokens)
-Você corrige código Rust. Responda SOMENTE no formato indicado.
-
-ERROS (cargo check):
-E0308 mismatched types: expected `i32`, found `f64`
-em src/main.rs:6:18
-...
-TRECHO (linhas 4-8 de src/main.rs):
-fn main() { ... }
-
-CONTEXTO (somente assinaturas):
-pub struct Ponto { pub x: f64, pub y: f64 }
-impl Ponto { ... }
+gemfix 0.1.0
+  ⎿ projeto:   /caminho/do/projeto-rust
+  ⎿ modo:      confirm (pergunta antes de aplicar)
+  ⎿ extensão:  conectada (ws://127.0.0.1:47832)
+› /fix
+● Rodando cargo check…
+  ⎿ 2 erro(s)
+● Corrigindo main (src/main.rs) — tentativa 1/3
+  ⎿ E0308 mismatched types src/main.rs:6
+  ⎿ enviando ~232 tokens ao Gemini…
+  ⎿ resposta recebida (~80 tokens)
+  ⎿ alteração proposta:
+    -    let d: i32 = p.dist(&Ponto { x: 1.0, y: 2.0 });
+    +    let d: f64 = p.dist(&Ponto { x: 1.0, y: 2.0 });
+  ? Aplicar em src/main.rs? [s]im / [n]ão / [t]odas:
+  ⎿ ✔ todos os erros foram corrigidos
+✔ Pronto: 2 erro(s) corrigido(s).
 ```
 
-Você pode colar esse pedido no Gemini e conferir a resposta no formato `<<<ARQUIVO ...>>>`. Esse passo manual é o que o bridge vai automatizar.
+**Comandos da sessão** (qualquer outro texto vira uma pergunta ao Gemini):
+
+| Comando | O que faz |
+|---|---|
+| `/fix [arquivo[:linha]]` | Corrige os erros do projeto, de um arquivo ou só do item que contém a linha |
+| `/check` | Lista os erros do `cargo check`, sem enviar nada |
+| `/undo` | Desfaz a última alteração que o agente manteve (nunca sobrescreve o que você editou depois) |
+| `/mode dry-run\|confirm\|auto` | Mostra ou muda o modo de aprovação |
+| `/status` | Conexão com a extensão, modo, projeto e tokens gastos na sessão |
+| `/help`, `/quit` | Ajuda e saída (ou Ctrl-D) |
+
+**Sem abrir a sessão**, cada comando também roda direto:
+
+```sh
+gemfix fix                    # corrige o projeto todo
+gemfix fix src/main.rs:42     # só o item que contém a linha 42
+gemfix fix --dry-run          # só mostra o diff, não grava nada
+gemfix fix --yes              # aplica sem perguntar (só .rs dentro do projeto)
+gemfix watch                  # observa os arquivos e corrige a cada alteração
+gemfix ask "o que é um borrow?"   # pergunta avulsa ao Gemini; só a resposta vai para a saída
+gemfix status                 # configuração e se a porta está em uso
+gemfix token                  # imprime só o token (gemfix token | pbcopy)
+gemfix opencode               # abre o opencode (TUI) usando o Gemini do site (veja abaixo)
+```
+
+Opções: `-C DIR` (projeto), `--max-attempts N` (padrão 3), `--max-context-lines N` (padrão 120), `--port N`, `--mock`. O `gemfix fix` sai com código 0 quando não sobram erros e 1 quando sobram, então serve em scripts.
+
+**Como o ciclo funciona:** roda o `cargo check`, recorta o item de cada erro, agrupa os erros do mesmo item num pedido só e envia ao Gemini. A resposta é validada, aplicada só naquele item e verificada com o `cargo check` de novo. Se os erros não diminuíram, a alteração é desfeita e a próxima tentativa leva só o erro novo e o motivo de a anterior ter falhado. O formato da resposta é enviado uma vez por sessão, e assinaturas já enviadas não se repetem. Se o Gemini pedir mais contexto (`<<<PRECISO_DE>>>`), o agente mostra o pedido e pula aquele item.
+
+**Modos de aprovação:** `confirm` (padrão) mostra o diff e pergunta; `dry-run` só mostra; `auto` aplica sozinho só em arquivos dentro das pastas da lista `auto_allow` (padrão: `src`) e pergunta nos demais. Responder `t` (todas) a uma pergunta vale para o resto da sessão. Ctrl-C durante um `/fix` para entre uma etapa e outra, nunca no meio de gravar e verificar.
+
+### Configuração
+
+Na primeira execução o gemfix cria `~/.config/gemfix/config.json` (permissão 0600; mude o local com `GEMFIX_CONFIG`) com um token de sessão novo. Você pode editar:
+
+```json
+{
+  "port": 47832,
+  "token": "…gerado sozinho…",
+  "mode": "confirm",
+  "max_attempts": 3,
+  "max_context_lines": 120,
+  "auto_allow": ["src"],
+  "ask_timeout_s": 120,
+  "clippy": false
+}
+```
+
+As opções da linha de comando passam por cima do arquivo. O servidor escuta só em `127.0.0.1` e a extensão precisa apresentar o token (`gemfix status --token`). Só um `gemfix` por porta: um segundo avisa que a porta está em uso. Para ver os avisos internos da conexão, use `GEMFIX_LOG=warn`.
+
+### Usar o Gemini do site no opencode
+
+O `gemfix` também serve o Gemini do site como um provedor compatível com a API da OpenAI (`http://127.0.0.1:47834/v1`, só em `127.0.0.1`, exige o token). Com isso você usa a interface do **opencode** (o app/CLI v2 ou o 1.x) com o seu Gemini, sem chave de API.
+
+```sh
+cd /seu/projeto
+gemfix opencode              # abre o opencode (prefere o v2) já ligado ao Gemini; nenhum arquivo seu é alterado
+gemfix opencode run "me faça um resumo desse projeto"   # sem abrir a TUI
+gemfix serve                 # só o servidor, em primeiro plano (mostra cada pedido)
+gemfix opencode-config       # imprime a configuração (v2; use --v1 para o 1.x)
+```
+
+O `gemfix opencode` procura o opencode v2 (o `opencode-cli` do app Desktop) e, se não achar, o `opencode` do PATH; `GEMFIX_OPENCODE=/caminho` força um. A configuração vai pela variável `OPENCODE_CONFIG_CONTENT`, então o seu `opencode.jsonc` não é tocado. A extensão do Chrome precisa estar conectada (veja acima) e o Chrome aberto, com o Gemini logado.
+
+**Para o app Desktop do opencode** (que não é aberto pelo `gemfix`): rode `gemfix serve` num terminal, cole o resultado de `gemfix opencode-config` no seu `~/.config/opencode/opencode.jsonc` (junte com o que já tiver lá) e escolha o modelo `gemfix/gemini-web`.
+
+**Como as ferramentas funcionam.** O Gemini do site não tem chamada de funções. O `gemfix` descreve as ferramentas do opencode (`read`, `glob`, `grep`, `edit`, `write`, `shell`) ao Gemini num texto curto, e o Gemini as chama escrevendo blocos de código com JSON; o `gemfix` os converte em chamadas, o opencode as executa **com as permissões dele** e o resultado volta como a próxima mensagem. Se o Gemini errar o formato, o `gemfix` pede uma correção na mesma conversa (uma vez) antes de desistir.
+
+- **Permissões:** ler (`read`, `glob`, `grep`) é livre; editar e rodar comandos pedem a sua aprovação no opencode; o resto é negado, e `.env`, `*.pem` e `*.key` nunca são lidos. Qualquer pedido com chave ou senha é recusado antes de chegar ao Gemini.
+- **Tokens:** o agente do opencode é enxuto de propósito (o prompt padrão dele tem ~9 mil tokens, e o Gemini se perdia nele). O que o Gemini já recebeu não é reenviado: cada turno manda só o que é novo, na mesma conversa do Gemini; se o histórico mudar, abre uma conversa nova e manda tudo.
+- **Limites:** uma pergunta por vez, resposta inteira (sem texto parcial), o Gemini pode errar o formato das ferramentas ou adivinhar arquivos que não existem (o erro volta e ele se corrige), e usar o site do Gemini de forma automática pode contrariar os termos do Google: use com volume humano.
+- **Depurar:** `GEMFIX_DUMP=/pasta gemfix serve` grava cada pedido recebido (tem o seu código: apague depois).
+
+### Conectar a extensão do Chrome ao gemfix
+
+A extensão **Multi Chat Bridge 0.4** fala com o `gemfix` por WebSocket (`ws://127.0.0.1:47832`), além de continuar servindo o plugin do OpenIDEA. Uma vez só:
+
+1. Se ainda não instalou a extensão: `bridge/install.sh` e, em `chrome://extensions`, **Carregar sem compactação** na pasta `bridge/extension`. Se já tinha, clique em **recarregar** (↻) na extensão para pegar a versão nova.
+2. Abra `https://gemini.google.com` no Chrome, logado na sua conta.
+3. Copie o token: `gemfix token | pbcopy`.
+4. Clique no ícone da extensão, cole o token no campo **Agente gemfix** e em **Salvar**. A bolinha fica verde (*gemfix conectado*) quando o `gemfix` está aberto.
+
+Depois é só rodar `gemfix` num projeto. A extensão reconecta sozinha (espera de 1 a 10 s entre as tentativas) se o `gemfix` for fechado e aberto de novo, responde ao `ping` e recusa nada além de `127.0.0.1`. A primeira pergunta de cada conexão abre uma conversa nova no Gemini; as seguintes continuam nela. Uma pergunta por vez: o plugin do OpenIDEA e o `gemfix` esperam a vez na mesma aba.
+
+Quando o Gemini muda o HTML e algo para de funcionar (não acha a caixa de mensagem, não detecta o fim da resposta, não troca de modelo), **todos os seletores estão em `bridge/extension/seletores.js`**. O fim da resposta é detectado quando os botões de copiar/curtir aparecem e o texto fica parado por 0,7 s; sem isso, há limites de tempo (3 min para começar, 5 min parado, e o `timeout_s` do pedido).
+
+**Não conecta?** Rode `/status` dentro do `gemfix`: ele diz se nada chegou na porta (porta errada no popup, extensão não recarregada, navegador fechado), se a conexão foi recusada por token errado ou se veio de uma origem não permitida. No popup, o rodapé mostra a versão (deve ser `v0.4.0`) e o campo *Agente gemfix* mostra para onde a extensão está tentando conectar. Para separar defeito do código de defeito do seu navegador, `node scripts/test-chrome-real.js` abre um Chrome temporário (perfil novo), carrega a extensão e faz uma pergunta de verdade ao Gemini pelo `gemfix`; se ele passar e o seu Chrome não conectar, o problema está na configuração do seu navegador.
+
+`node scripts/test-chrome-real.js --opencode` faz o mesmo de ponta a ponta com o opencode no meio (uma pergunta real ao Gemini).
+
+Testes sem Chrome: `node scripts/test-gemfix-ext.js` roda o `gemfix.js` real da extensão contra o binário real do `gemfix` (reconexão, falha de DOM repetida, sem login, timeout, token errado).
+
+### Ver o ciclo funcionando agora
+
+```sh
+cd daemon
+cargo run --example ask_mock                 # o bridge com a extensão simulada
+cargo run --release -- --mock --dry-run -C /caminho/do/projeto fix   # o ciclo completo, com o Gemini de demonstração
+cargo test                                   # inclui o ciclo fechado com cargo e WebSocket de verdade
+```
 
 ### Iniciar tudo de uma vez
 
 ```sh
 scripts/iniciar.sh                      # testa e compila o gemfix, atualiza o plugin e abre o Chrome com a ponte
-scripts/iniciar.sh ~/meu-projeto-rust   # o mesmo e, no fim, mostra os pedidos do gemfix para esse projeto
+scripts/iniciar.sh ~/meu-projeto-rust   # o mesmo e, no fim, abre a sessão interativa do gemfix nesse projeto
 scripts/iniciar.sh --sem-plugin         # não recompila nem revincula o plugin
 scripts/iniciar.sh --sem-chrome         # não abre o Chrome nem espera a ponte
 ```
@@ -306,7 +430,7 @@ O script pode ser rodado várias vezes: o que já está de pé é só conferido.
 
 | Script | O que faz |
 |---|---|
-| `scripts/iniciar.sh [projeto] [--sem-plugin] [--sem-chrome]` | Inicia tudo: compila o gemfix, atualiza o plugin, abre o Chrome e espera a ponte. Com um projeto, mostra os pedidos do gemfix |
+| `scripts/iniciar.sh [projeto] [--sem-plugin] [--sem-chrome]` | Inicia tudo: compila o gemfix, atualiza o plugin, abre o Chrome e espera a ponte. Com um projeto, abre a sessão do gemfix nele |
 | `scripts/setup.sh [--yes] [--bridge]` | Primeira instalação: ferramentas, build e, com `--bridge`, a ponte do Chrome |
 | `scripts/build.sh [--bump]` | Testes (`cargo test --lib`), checagem de sintaxe do JS (`node --check`), build do WASM, validação e vínculo ao OpenIDEA. `--bump` sobe a versão de correção (0.3.12 → 0.3.13) |
 | `node scripts/test-bridge.js` | Testes da ponte sem o Gemini: regras de nome de modelo e o protocolo do relay (um script faz o papel do plugin e da extensão). O `build.sh` roda junto |
@@ -346,7 +470,7 @@ Para conferir: `curl -H 'X-Multichat-Client: plugin' http://127.0.0.1:47831/ping
 
 **Como funciona por dentro:**
 
-- O **relay** (`relay.js`) guarda as perguntas e respostas em memória e também em `$TMPDIR/multichat-relay-jobs-47831.json` (só o seu usuário lê), para que um reinício do relay não perca a resposta em andamento nem a fila. Se a extensão reinicia no meio de uma resposta, o relay percebe quando ela pede o próximo job e devolve ao plugin o erro *A resposta foi interrompida... Pergunte de novo.* Expõe `/ping`, `/ask`, `/result` e `/cancel` para o plugin, e `/hello`, `/job` e `/event` para a extensão. Escuta só em `127.0.0.1`, e o Chrome o inicia e para junto com ele (ao fechar a entrada `stdin`). Os jobs expiram em 30 minutos. O log fica em `$TMPDIR/multichat-relay.log`, com rotação de 256 KB.
+- O **relay** (`relay.js`) guarda as perguntas e respostas em memória e também em `$TMPDIR/multichat-relay-jobs-47831.json` (só o seu usuário lê), para que um reinício do relay não perca a resposta em andamento nem a fila. Se a extensão reinicia no meio de uma resposta, o relay percebe quando ela pede o próximo job e devolve ao plugin o erro *A resposta foi interrompida... Pergunte de novo.* Cada extensão (cada perfil do navegador) se identifica com um id próprio, e o relay só dá um job como perdido para o dono dele: dois navegadores com a extensão ao mesmo tempo não se atrapalham. Expõe `/ping`, `/ask`, `/result` e `/cancel` para o plugin, e `/hello`, `/job` e `/event` para a extensão. Escuta só em `127.0.0.1`, e o Chrome o inicia e para junto com ele (ao fechar a entrada `stdin`). Os jobs expiram em 30 minutos. O log fica em `$TMPDIR/multichat-relay.log`, com rotação de 256 KB.
 - A **extensão** tem um service worker (`background.js`) que pega a próxima pergunta do relay, abre ou reaproveita uma aba do Gemini em segundo plano, e um content script (`content.js`) que escreve a pergunta, clica em enviar e lê a resposta conforme ela chega. Ela não lê cookies nem tráfego de rede.
 - A primeira pergunta abre uma conversa no Gemini; as seguintes continuam a mesma conversa.
 - **Resposta demorada:** a pergunta em andamento fica guardada no armazenamento do plugin. Se o Gemini demorar e, nesse meio-tempo, o OpenIDEA descartar o plugin ocioso (por exemplo, com o painel escondido), o plugin retoma a mesma pergunta quando volta, e a resposta chega normalmente; o relay guarda cada resposta por 30 minutos. Uma pergunta enviada enquanto a extensão ainda termina a anterior espera na fila (*Aguardando o Gemini terminar a resposta anterior...*) em vez de falhar; ela só desiste se a extensão sumir ou depois de 10 minutos. A extensão aceita até 3 minutos para o Gemini começar, 5 minutos pensando sem escrever e 20 minutos no total, e avisa a ponte a cada 15 segundos que continua viva.

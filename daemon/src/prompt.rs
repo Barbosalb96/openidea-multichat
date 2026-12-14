@@ -98,10 +98,23 @@ pub fn build_prompt(task: &Task, sent: &mut SentContext) -> String {
 
 /// Nova tentativa na mesma conversa: só o erro novo, o recorte novo e as
 /// assinaturas que ainda não foram enviadas. O formato o Gemini já tem.
-pub fn build_followup(task: &Task, sent: &mut SentContext) -> String {
+/// `note` diz por que a tentativa anterior não valeu (o que ela causou).
+pub fn build_followup(task: &Task, sent: &mut SentContext, note: Option<&str>) -> String {
+    short_prompt("A correção não resolveu. Responda SOMENTE no mesmo formato.", task, sent, note)
+}
+
+/// Outro erro na mesma conversa (o formato já foi enviado).
+pub fn build_next(task: &Task, sent: &mut SentContext) -> String {
+    short_prompt("Outro erro. Responda SOMENTE no mesmo formato.", task, sent, None)
+}
+
+fn short_prompt(header: &str, task: &Task, sent: &mut SentContext, note: Option<&str>) -> String {
     let s = &task.slice;
     let file = display_path(&s.file);
-    let mut out = String::from("A correção não resolveu. Responda SOMENTE no mesmo formato.\n\n");
+    let mut out = format!("{header}\n\n");
+    if let Some(note) = note {
+        let _ = write!(out, "{note}\n\n");
+    }
     write_errors(&mut out, &task.diagnostics);
     write_snippet(&mut out, s, &file);
     let sigs = sent.take_new(&s.signatures);
@@ -294,12 +307,17 @@ Nenhuma explicação fora dos blocos.";
         assert!(build_prompt(&t1, &mut sent).contains("struct A;"));
 
         let t2 = Task { diagnostics: vec![diag(5, "E2", "y", None)], slice: slice(0..40, &["struct A;", "fn f();"]) };
-        let follow = build_followup(&t2, &mut sent);
+        let follow = build_followup(&t2, &mut sent, None);
         assert!(!follow.contains("struct A;"), "{follow}");
         assert!(follow.contains("CONTEXTO (somente assinaturas):\nfn f();\n"));
         assert!(follow.starts_with("A correção não resolveu."));
         assert!(follow.ends_with("<<<ARQUIVO caminho=\"src/main.rs\" item=\"main\">>>"));
         assert!(!follow.contains("FORMATO DA RESPOSTA"));
+
+        let noted = build_followup(&t2, &mut SentContext::default(), Some("Sua correção anterior gerou: E0599 x"));
+        assert!(noted.starts_with("A correção não resolveu. Responda SOMENTE no mesmo formato.\n\nSua correção anterior gerou: E0599 x\n\nERRO"));
+        let next = build_next(&t2, &mut SentContext::default());
+        assert!(next.starts_with("Outro erro. Responda SOMENTE no mesmo formato.\n\nERRO"));
 
         let t3 = Task { diagnostics: vec![diag(5, "E3", "z", None)], slice: slice(0..40, &["fn f();"]) };
         assert!(!build_prompt(&t3, &mut sent).contains("CONTEXTO"));

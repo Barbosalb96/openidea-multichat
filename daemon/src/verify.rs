@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::Serialize;
 
-use crate::apply::{self, ChangeSet};
+use crate::apply::{self, Backup, ChangeSet};
 use crate::diagnose::{self, CheckOptions, Diagnostic};
 
 /// Quem roda a checagem. Em produção é o cargo; nos testes, um roteiro.
@@ -79,8 +79,9 @@ pub struct Outcome {
     /// Erros do estado em que o projeto ficou (`before` se foi desfeita).
     pub current: Vec<Diagnostic>,
     pub reverted: bool,
-    /// Onde ficou a cópia dos arquivos originais.
-    pub backup_dir: PathBuf,
+    /// A cópia dos arquivos originais; `backup.dir` diz onde ela está.
+    /// Com `reverted == false`, guardá-lo permite desfazer depois.
+    pub backup: Backup,
 }
 
 /// Grava `changes`, roda a checagem e desfaz se não melhorou. Se a própria
@@ -106,7 +107,7 @@ pub fn apply_and_verify(
         backup.restore()?;
     }
     let current = if reverted { before.to_vec() } else { after.clone() };
-    Ok(Outcome { verdict, after, current, reverted, backup_dir: backup.dir.clone() })
+    Ok(Outcome { verdict, after, current, reverted, backup })
 }
 
 /// Tentativas por erro.
@@ -245,6 +246,6 @@ mod tests {
         assert_eq!(out.verdict, Verdict::Fixed);
         assert!(!out.reverted);
         assert!(fs::read_to_string(dir.path().join("src/main.rs")).unwrap().contains("let _x: i32 = 1;"));
-        assert!(out.backup_dir.join("src/main.rs").is_file());
+        assert!(out.backup.dir.join("src/main.rs").is_file());
     }
 }

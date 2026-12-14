@@ -8,6 +8,9 @@
 // vários idiomas, posição na tela), do mais específico ao mais genérico. Se um deles quebrar, os outros seguram.
 
 (() => {
+  // Todos os seletores do DOM estão em seletores.js.
+  const SEL = self.MC_SELETORES;
+
   // ------------------------------------------------------------------------------------- utilitários
 
   const visivel = (el) => !!el && el.isConnected && (el.offsetParent !== null || el.getClientRects().length > 0);
@@ -16,7 +19,7 @@
 
   // O nome do ícone (Material Icons) não muda com o idioma da interface; o rótulo muda.
   function iconeDe(botao) {
-    const icone = botao.querySelector('mat-icon, [fonticon], .material-symbols-outlined, .google-symbols');
+    const icone = botao.querySelector(SEL.icone);
     if (!icone) return '';
     return (icone.getAttribute('fonticon') || icone.textContent || '').trim();
   }
@@ -24,14 +27,7 @@
 
   // ------------------------------------------------------------------------------------- localização de elementos
 
-  const SELETORES_EDITOR = [
-    'rich-textarea .ql-editor[role="textbox"]',
-    'rich-textarea [contenteditable="true"]',
-    '.ql-editor[contenteditable="true"]',
-    '[role="textbox"][contenteditable="true"]',
-    'div[contenteditable="true"][aria-label]',
-    'textarea[aria-label]',
-  ];
+  const SELETORES_EDITOR = SEL.editor;
 
   function acharEditor() {
     for (const s of SELETORES_EDITOR) {
@@ -40,7 +36,7 @@
     }
     // Último recurso: o campo editável visível mais baixo da tela que não esteja dentro de uma resposta.
     const candidatos = todos('[contenteditable="true"], textarea')
-      .filter((el) => visivel(el) && !el.closest('model-response, user-query'))
+      .filter((el) => visivel(el) && !el.closest(SEL.mensagens))
       .sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
     return candidatos[0] || null;
   }
@@ -74,7 +70,7 @@
     );
   }
 
-  const SELETORES_RESPOSTA = ['model-response', '[data-test-id="model-response"]', '.model-response', 'response-container', 'message-content'];
+  const SELETORES_RESPOSTA = SEL.resposta;
 
   // As respostas do modelo, da mais antiga para a mais nova.
   function respostas() {
@@ -88,7 +84,7 @@
   // Os botões de copiar/curtir só aparecem quando a resposta terminou.
   function temAcoes(resposta) {
     if (!resposta) return false;
-    if (resposta.querySelector('message-actions, [data-test-id*="action"], [class*="response-actions"], .response-footer')) return true;
+    if (resposta.querySelector(SEL.acoesDaResposta)) return true;
     return todos('button', resposta).some((b) => ['content_copy', 'thumb_up', 'thumb_down'].includes(iconeDe(b)));
   }
 
@@ -98,7 +94,7 @@
     { codigo: 'limite_de_uso', re: /limite de uso|atingiu (o|seu) limite|usage limit|reached (your|the|a) (usage )?limit|cota|quota|muitas solicita|too many requests|rate limit|volte mais tarde|come back later|exceeded/i },
     { codigo: 'erro_do_gemini', re: /algo deu errado|something went wrong|n[aã]o foi poss[ií]vel|couldn.?t (complete|process|generate)|ocorreu um erro|unexpected error|erro inesperado|tente novamente|try again/i },
   ];
-  const SELETORES_AVISO = 'mat-snack-bar-container, snack-bar-container, simple-snack-bar, [role="alert"], [role="status"], [class*="error-message"], [class*="error-container"], [class*="snackbar"], [class*="banner"]';
+  const SELETORES_AVISO = SEL.aviso;
 
   const classificar = (texto) => {
     for (const p of PADROES_ERRO) if (p.re.test(texto)) return p.codigo;
@@ -401,20 +397,14 @@
   // ler, escolher, fechar); quem espera o menu aparecer é o script de fundo. Como o HTML muda sem aviso, o botão é
   // procurado por atributos conhecidos e, se falharem, pela posição e pelo texto.
 
-  const SELETORES_MODELO = [
-    '[data-test-id="bard-mode-menu-button"]',
-    'button[data-test-id*="mode-menu"]',
-    'button[data-test-id*="model-picker"]',
-    'button[data-test-id*="model-selector"]',
-    'button[data-test-id*="model-menu"]',
-  ];
+  const SELETORES_MODELO = SEL.modelo;
   const ROTULO_MODELO = /\b(modelo|model|modo|mode)\b|r[aá]pido|fast|racioc|think|\bpro\b|flash|ultra|deep/i;
-  const SELETORES_PAINEL = '[role="menu"], .mat-mdc-menu-panel, [role="listbox"], .cdk-overlay-pane, mat-bottom-sheet-container, [role="dialog"]';
-  const SELETORES_ITEM = '[role="menuitem"], [role="menuitemradio"], [role="option"], button.mat-mdc-menu-item, mat-option, .mat-mdc-option, [data-test-id^="bard-mode-option"], [data-test-id*="mode-option"], [data-test-id*="model-option"]';
+  const SELETORES_PAINEL = SEL.painel;
+  const SELETORES_ITEM = SEL.item;
 
   // Setas que o Material usa em botões que abrem menu.
   const ICONES_SETA = ['arrow_drop_down', 'expand_more', 'keyboard_arrow_down', 'unfold_more', 'expand_all', 'arrow_drop_up'];
-  const SELETORES_CLICAVEIS = 'button, [role="button"], [role="combobox"], mat-select, [aria-haspopup], [tabindex="0"]';
+  const SELETORES_CLICAVEIS = SEL.clicaveis;
   const CONHECIDOS = ['rapido', 'raciocinio', 'pro'];
 
   // Botões na região da caixa de mensagem, com o que ajuda a reconhecer o seletor de modelo.
@@ -428,7 +418,7 @@
         const r = el.getBoundingClientRect();
         const texto = squash(el.innerText || '');
         const rotulo = rotuloDe(el);
-        const seta = [...el.querySelectorAll('mat-icon, [fonticon], .material-symbols-outlined, .google-symbols')].some((i) =>
+        const seta = [...el.querySelectorAll(SEL.icone)].some((i) =>
           ICONES_SETA.includes((i.getAttribute('fonticon') || i.textContent || '').trim()),
         );
         return { el, r, texto, rotulo, seta };
@@ -518,7 +508,7 @@
         alvo.dispatchEvent(new KeyboardEvent(tipo, { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
       }
     }
-    const fundo = todos('.cdk-overlay-backdrop').find(visivel);
+    const fundo = todos(SEL.fundoDoMenu).find(visivel);
     if (fundo) fundo.click();
     return itensDoMenu().length === 0;
   }

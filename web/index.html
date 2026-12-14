@@ -168,6 +168,119 @@
   .chip.disk { background: color-mix(in srgb, var(--accent) 14%, var(--hover)); }
   #toast { position: absolute; left: 50%; bottom: 74px; transform: translateX(-50%); padding: 5px 12px; border-radius: 99px; background: var(--panel); border: 1px solid var(--border); display: none; z-index: 9; max-width: 90%; }
   #toast.show { display: block; } #toast.error { border-color: var(--danger); }
+
+  /* ======================= scroll area ======================= */
+  #msgwrap { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  #messages { flex: 1 1 auto; min-height: 0; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 45%, transparent) transparent; }
+  #messages::-webkit-scrollbar { width: 10px; }
+  #messages::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--muted) 40%, transparent); border-radius: 8px; border: 2px solid transparent; background-clip: content-box; }
+  #messages::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--muted) 70%, transparent); background-clip: content-box; border: 2px solid transparent; }
+  #jump {
+    position: absolute; right: 18px; bottom: 12px; z-index: 6; display: inline-flex; align-items: center; gap: 6px;
+    height: 30px; padding: 0 12px 0 9px; border-radius: 99px; border: 1px solid color-mix(in srgb, var(--accent) 70%, #000);
+    background: var(--accent); color: var(--on-accent); font-weight: 600; font-size: 12px;
+    box-shadow: 0 4px 14px rgba(0,0,0,.35), 0 1px 0 rgba(255,255,255,.18) inset; cursor: pointer;
+  }
+  #jump[hidden] { display: none; }
+  #jump:hover { filter: brightness(1.1); }
+  #jump:active { transform: translateY(1px); }
+
+  /* ======================= syntax colors ======================= */
+  :root {
+    --t-com: #7f848e; --t-str: #98c379; --t-num: #d19a66; --t-kw: #c678dd; --t-fn: #61afef; --t-typ: #e5c07b;
+    --t-mac: #56b6c2; --t-attr: #d19a66; --t-prop: #e06c75; --t-tag: #e06c75; --t-atr: #d19a66; --t-var: #e06c75;
+    --t-add: rgba(98,181,107,.17); --t-add-bar: #62b56b; --t-del: rgba(224,108,117,.17); --t-del-bar: #e06c75; --t-meta: rgba(97,175,239,.14);
+  }
+  html[data-theme="light"] {
+    --t-com: #8a8d94; --t-str: #3f8f3a; --t-num: #a45f06; --t-kw: #a626a4; --t-fn: #2a62d8; --t-typ: #a87100;
+    --t-mac: #0b7f94; --t-attr: #a45f06; --t-prop: #c1272d; --t-tag: #c1272d; --t-atr: #a45f06; --t-var: #c1272d;
+    --t-add: rgba(46,160,67,.15); --t-add-bar: #2ea043; --t-del: rgba(207,34,46,.13); --t-del-bar: #cf222e; --t-meta: rgba(42,98,216,.10);
+  }
+  .t-com { color: var(--t-com); font-style: italic; }
+  .t-str { color: var(--t-str); }
+  .t-num { color: var(--t-num); }
+  .t-kw { color: var(--t-kw); }
+  .t-fn { color: var(--t-fn); }
+  .t-typ { color: var(--t-typ); }
+  .t-mac { color: var(--t-mac); }
+  .t-attr { color: var(--t-attr); }
+  .t-prop { color: var(--t-prop); }
+  .t-tag { color: var(--t-tag); }
+  .t-atr { color: var(--t-atr); }
+  .t-var { color: var(--t-var); }
+  .t-sign { font-weight: 700; }
+  .pre pre { tab-size: 4; -moz-tab-size: 4; }
+  .pre pre code { display: block; min-width: max-content; font-family: var(--mono); font-size: 12px; line-height: 1.55; }
+  /* Diff / patch / preview: whole-line tints with a bar on the left. */
+  .dl { display: block; margin: 0 -8px; padding: 0 8px; border-left: 3px solid transparent; }
+  .dl-add { background: var(--t-add); border-left-color: var(--t-add-bar); }
+  .dl-del { background: var(--t-del); border-left-color: var(--t-del-bar); }
+  .dl-hunk { background: var(--t-meta); color: var(--t-fn); }
+  .dl-dm { background: var(--t-meta); color: var(--muted); font-weight: 600; }
+  .pre { border-radius: 8px; box-shadow: 0 1px 0 rgba(0,0,0,.12); }
+  .pre .phead { background: color-mix(in srgb, var(--accent) 7%, var(--panel)); padding: 5px 8px 5px 9px; gap: 8px; }
+  .pre .phead:hover { background: color-mix(in srgb, var(--accent) 13%, var(--panel)); }
+  .pre .pname { color: var(--text); }
+  .pre .tog { color: var(--accent); }
+
+  /* ======================= buttons ======================= */
+  .btn, .pre .acts button, .proposals button, .note .btn {
+    height: 28px; padding: 0 12px; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    font-size: 12px; font-weight: 600; line-height: 1; white-space: nowrap; border-radius: 7px; cursor: pointer;
+    border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--border)); background: color-mix(in srgb, var(--accent) 9%, var(--panel)); color: var(--text);
+    box-shadow: 0 1px 0 rgba(0,0,0,.18); transition: background .12s, border-color .12s, filter .12s, transform .05s;
+  }
+  .btn:hover, .pre .acts button:hover, .proposals button:hover {
+    background: color-mix(in srgb, var(--accent) 20%, var(--panel)); border-color: var(--accent); color: var(--text);
+  }
+  .btn:active, .pre .acts button:active, .proposals button:active, #send:active { transform: translateY(1px); box-shadow: none; }
+  .btn:disabled, .pre .acts button:disabled, .proposals button:disabled { opacity: .5; cursor: default; transform: none; }
+  .pre .acts { gap: 6px; }
+  .pre .acts button { height: 24px; padding: 0 10px; font-size: 11.5px; }
+  /* Primary: Apply / Create file / Send */
+  .btn.primary, .pre .acts button.apply, .proposals button.apply, #notice .btn.primary {
+    background: var(--accent); border-color: color-mix(in srgb, var(--accent) 72%, #000); color: var(--on-accent);
+    box-shadow: 0 1px 0 rgba(0,0,0,.25), 0 1px 0 rgba(255,255,255,.16) inset;
+  }
+  .btn.primary:hover, .pre .acts button.apply:hover, .proposals button.apply:hover { background: var(--accent); border-color: var(--accent); filter: brightness(1.12); color: var(--on-accent); }
+  /* Accept is green, Reject red, Undo amber: the colour says what the button does. */
+  .proposals button[data-papply], .pre .acts button[data-papply] {
+    background: color-mix(in srgb, var(--ok) 82%, #000); border-color: color-mix(in srgb, var(--ok) 60%, #000); color: #fff;
+  }
+  .proposals button[data-papply]:hover, .pre .acts button[data-papply]:hover { background: color-mix(in srgb, var(--ok) 90%, #000); border-color: var(--ok); filter: brightness(1.1); color: #fff; }
+  .proposals button[data-preject], .pre .acts button[data-preject] {
+    background: color-mix(in srgb, var(--danger) 11%, var(--panel)); border-color: color-mix(in srgb, var(--danger) 70%, var(--border)); color: var(--danger);
+  }
+  .proposals button[data-preject]:hover, .pre .acts button[data-preject]:hover { background: color-mix(in srgb, var(--danger) 24%, var(--panel)); border-color: var(--danger); color: var(--danger); }
+  .proposals button[data-pundo], .pre .acts button[data-pundo] {
+    background: color-mix(in srgb, #e5a50a 12%, var(--panel)); border-color: color-mix(in srgb, #e5a50a 70%, var(--border)); color: #e5a50a;
+  }
+  html[data-theme="light"] .proposals button[data-pundo], html[data-theme="light"] .pre .acts button[data-pundo] { color: #8a5a00; }
+  /* Little icons, so the buttons are told apart at a glance (CSS only: the labels stay translatable). */
+  .pre .acts button[data-copy]::before { content: "⧉"; }
+  .pre .acts button[data-diff]::before, .proposals button[data-pdiff]::before, .pre .acts button[data-pdiff]::before { content: "⇄"; }
+  .pre .acts button.apply[data-apply]::before, .pre .acts button.apply[data-apply-part]::before { content: "✓"; }
+  .pre .acts button.apply[data-create]::before { content: "+"; font-size: 14px; }
+  .proposals button[data-papply]::before, .pre .acts button[data-papply]::before { content: "✓"; }
+  .proposals button[data-preject]::before, .pre .acts button[data-preject]::before { content: "✕"; }
+  .proposals button[data-pundo]::before, .pre .acts button[data-pundo]::before { content: "↩"; }
+  .proposals .pall button[data-pall="accept"]::before { content: "✓"; }
+  .proposals .pall button[data-pall="reject"]::before { content: "✕"; }
+  .proposals .pall button[data-pall="accept"] { background: color-mix(in srgb, var(--ok) 82%, #000); border-color: color-mix(in srgb, var(--ok) 60%, #000); color: #fff; }
+  .proposals .pall button[data-pall="reject"] { background: color-mix(in srgb, var(--danger) 11%, var(--panel)); border-color: color-mix(in srgb, var(--danger) 70%, var(--border)); color: var(--danger); }
+  .proposals { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); border-radius: 10px; padding: 12px; }
+  .proposals .ptitle { font-size: 13.5px; }
+  .proposals .pdone { padding: 2px 9px; border-radius: 99px; font-size: 12px; }
+  .proposals .pdone.accepted { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ok); }
+  .proposals .pdone.rejected { background: var(--hover); }
+  .blocksbar .btn { height: 26px; }
+  /* Header icon buttons and the send button */
+  .ibtn { height: 28px; min-width: 28px; border-radius: 7px; color: color-mix(in srgb, var(--text) 78%, var(--muted)); }
+  .ibtn:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--text); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+  #send { height: 36px; min-width: 40px; padding: 0 12px; font-weight: 700; border: 1px solid color-mix(in srgb, var(--accent) 72%, #000); box-shadow: 0 1px 0 rgba(0,0,0,.25), 0 1px 0 rgba(255,255,255,.16) inset; transition: filter .12s, transform .05s; }
+  #send:hover:not(:disabled) { filter: brightness(1.12); }
+  #send.stop { border-color: color-mix(in srgb, var(--danger) 70%, #000); }
+  .msg.user .bubble { box-shadow: 0 1px 0 rgba(0,0,0,.18); }
 </style>
 </head>
 <body>
@@ -191,7 +304,10 @@
 
   <div id="bar"></div>
   <div id="notice"></div>
-  <div id="messages"></div>
+  <div id="msgwrap">
+    <div id="messages"></div>
+    <button id="jump" type="button" hidden><svg viewBox="0 0 16 16"><path d="M8 3v9M4 8.5 8 12.5 12 8.5"/></svg><span id="jumptxt"></span></button>
+  </div>
 
   <footer>
     <div id="chips"></div>
@@ -331,6 +447,248 @@
       .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
       .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, "$1<em>$2</em>");
   }
+  // ---------- syntax highlighting ----------
+  // No libraries. The text is escaped first and only whole tokens are wrapped, so `textContent` of a highlighted block is
+  // EXACTLY the original code (Copy, Apply and Create file read it from the page). Anything unexpected falls back to
+  // plain escaped text.
+  const HL = (() => {
+    const set = (x) => new Set(x.split(/\s+/).filter(Boolean));
+    const LANG = {
+      rust: { kw: set("as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type union unsafe use where while"),
+        ty: set("bool char str u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f32 f64 String Vec Option Result Box Rc Arc Some None Ok Err"), lc: ["//"], bc: ["/*", "*/"], q: ['"'], rust: true },
+      js: { kw: set("async await break case catch class const continue debugger default delete do else enum export extends false finally for from function if implements import in instanceof interface let new null of private protected public readonly return static super switch this throw true try type typeof undefined var void while with yield abstract as declare namespace"),
+        ty: set("string number boolean any never unknown object Array Promise Map Set Date Error Record"), lc: ["//"], bc: ["/*", "*/"], q: ['"', "'", "`"] },
+      py: { kw: set("and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return self True try while with yield match case"),
+        ty: set("int str float bool list dict set tuple bytes object"), lc: ["#"], q: ['"', "'"], triple: true, deco: true },
+      php: { kw: set("abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty extends final finally fn for foreach function global if implements include include_once instanceof interface isset list match namespace new null or print private protected public readonly require require_once return static switch throw trait true false try unset use var while yield"),
+        ty: set("int string float bool array object mixed void self parent iterable"), lc: ["//", "#"], bc: ["/*", "*/"], q: ['"', "'"], phpvar: true },
+      clike: { kw: set("abstract as break case catch chan class const continue data default defer do else enum extends false final finally for fun func function go goto if implements import in instanceof interface internal let map mut namespace new nil null object open operator out override package private protected public range return sealed select static struct super switch synchronized this throw throws trait true try type typealias typeof unsafe using val var virtual void volatile when where while yield"),
+        ty: set("int long short byte char float double boolean bool string String Int Long Double Float Boolean Unit Any Void size_t uint8_t uint32_t uint64_t"), lc: ["//"], bc: ["/*", "*/"], q: ['"', "'"], deco: true },
+      sh: { kw: set("if then else elif fi for while until do done case esac in function select time return exit export local readonly set unset source alias cd echo"), ty: set(""), lc: ["#"], q: ['"', "'"], shvar: true },
+      ruby: { kw: set("alias and begin break case class def defined do else elsif end ensure false for if in module next nil not or redo rescue retry return self super then true undef unless until when while yield require include extend attr_accessor attr_reader puts"), ty: set(""), lc: ["#"], q: ['"', "'"] },
+      sql: { kw: set("select from where and or not insert into values update set delete create table alter drop index join left right inner outer on group by order having limit offset as distinct union all null is in like between exists case when then else end primary key foreign references default unique constraint begin commit rollback"), ty: set("int integer text varchar char date timestamp boolean serial bigint numeric"), lc: ["--"], bc: ["/*", "*/"], q: ["'", '"'], ci: true },
+    };
+    const ALIAS = { rs: "rust", rust: "rust", js: "js", mjs: "js", cjs: "js", jsx: "js", javascript: "js", node: "js", ts: "js", tsx: "js", typescript: "js", json: "json", jsonc: "json", json5: "json", py: "py", python: "py", php: "php",
+      java: "clike", kt: "clike", kts: "clike", kotlin: "clike", c: "clike", h: "clike", cpp: "clike", cc: "clike", hpp: "clike", cs: "clike", csharp: "clike", go: "clike", golang: "clike", swift: "clike", dart: "clike", scala: "clike",
+      sh: "sh", bash: "sh", zsh: "sh", shell: "sh", console: "sh", terminal: "sh", fish: "sh", sql: "sql", css: "css", scss: "css", less: "css", html: "html", htm: "html", xml: "html", svg: "html", vue: "html",
+      yaml: "conf", yml: "conf", toml: "conf", ini: "conf", conf: "conf", env: "conf", properties: "conf", diff: "diff", patch: "diff", rb: "ruby", ruby: "ruby" };
+
+    // From the fence tag, then the file name, then the shape of the code.
+    function langOf(tag, file, code) {
+      const t = (tag || "").toLowerCase().replace(/^agent-.*/, "");
+      if (ALIAS[t]) return ALIAS[t];
+      const ext = ((file || "").match(/\.([A-Za-z0-9]+)$/) || [])[1];
+      if (ext && ALIAS[ext.toLowerCase()]) return ALIAS[ext.toLowerCase()];
+      if (/^(dockerfile|makefile)$/i.test((file || "").split("/").pop())) return "sh";
+      const head = code.slice(0, 4000);
+      if (/^\s*<\?php/.test(head)) return "php";
+      if (/^\s*(<!doctype|<html|<svg|<\?xml|<[a-z][\w-]*[\s>])/i.test(head)) return "html";
+      if (/^\s*[{\[]/.test(head) && code.length < 20000) { try { JSON.parse(code); return "json"; } catch (_) { /* not JSON */ } }
+      if (/^#!.*\b(ba|z)?sh\b/.test(head) || /^\s*\$ \S/m.test(head)) return "sh";
+      if (/^\s*(select|insert into|update|create table|delete from|alter table)\b/i.test(head)) return "sql";
+      if (/^\s*(use std|fn \w+|pub (fn|struct|enum)|impl\b|#\[derive)/m.test(head) || /\blet mut\b/.test(head)) return "rust";
+      if (/^\s*(def \w+\(|class \w+[:(]|import \w+$|from \w+ import)/m.test(head)) return "py";
+      if (/\b(function\s*\w*\s*\(|const \w+ =|=> \{|console\.log|export (default|const|function)|require\()/.test(head)) return "js";
+      if (/^\s*([.#]?[\w-]+(\s*,\s*[.#]?[\w-]+)*)\s*\{[^}]*:[^}]*;/m.test(head)) return "css";
+      if (/^<{5,9} SEARCH|^={5,9}$|^>{5,9} REPLACE/m.test(head)) return "diff";
+      return "";
+    }
+
+    function generic(code, L, jsonKeys) {
+      const n = code.length;
+      let out = "", plain = "", i = 0;
+      const flush = () => { if (plain) { out += esc(plain); plain = ""; } };
+      const put = (cls, text) => { flush(); out += `<span class="t-${cls}">${esc(text)}</span>`; };
+      const sticky = (re, at) => { re.lastIndex = at; const m = re.exec(code); return m ? m[0] : ""; };
+      const NUM = /0[xX][\da-fA-F_]+|0[bB][01_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?[a-zA-Z0-9_]*/y;
+      const IDENT = /[A-Za-z_$\u00C0-\uFFFF][\w$\u00C0-\uFFFF]*/y;
+      const PHPVAR = /\$[A-Za-z_]\w*/y;
+      const SHVAR = /\$(?:\{[^}\n]*\}|[A-Za-z_]\w*|[0-9@#?*$!-])/y;
+      const DECO = /@[A-Za-z_][\w.]*/y;
+      const CHAR = /'(?:\\.[^']*|[^'\\])'/y;
+      const LIFETIME = /'[A-Za-z_]\w*/y;
+      while (i < n) {
+        const c = code[i];
+        let hit = "";
+        for (const m of L.lc || []) if (code.startsWith(m, i)) { hit = m; break; }
+        if (hit) { let e = code.indexOf("\n", i); if (e < 0) e = n; put("com", code.slice(i, e)); i = e; continue; }
+        if (L.bc && code.startsWith(L.bc[0], i)) { let e = code.indexOf(L.bc[1], i + L.bc[0].length); e = e < 0 ? n : e + L.bc[1].length; put("com", code.slice(i, e)); i = e; continue; }
+        if (L.rust && c === "#" && (code[i + 1] === "[" || (code[i + 1] === "!" && code[i + 2] === "["))) {
+          let depth = 0, j = code.indexOf("[", i);
+          for (; j < n; j++) { if (code[j] === "[") depth++; else if (code[j] === "]" && --depth === 0) { j++; break; } else if (code[j] === "\n") break; }
+          put("attr", code.slice(i, j)); i = j; continue;
+        }
+        if (L.rust && c === "'") {
+          const ch = sticky(CHAR, i);
+          if (ch) { put("str", ch); i += ch.length; continue; }
+          const lt = sticky(LIFETIME, i);
+          if (lt) { put("typ", lt); i += lt.length; continue; }
+        }
+        if (L.triple && (code.startsWith('"' + '""', i) || code.startsWith("'" + "''", i))) {
+          const q3 = code.slice(i, i + 3); let e = code.indexOf(q3, i + 3); e = e < 0 ? n : e + 3; put("str", code.slice(i, e)); i = e; continue;
+        }
+        if ((L.q || []).includes(c)) {
+          let j = i + 1;
+          while (j < n && code[j] !== c) { if (code[j] === "\\") j += 2; else if (code[j] === "\n" && c !== "`") break; else j++; }
+          j = Math.min(n, code[j] === c ? j + 1 : j);
+          let cls = "str";
+          if (jsonKeys && /^\s*:/.test(code.slice(j, j + 40))) cls = "prop";
+          if (c === '"' && (L.shvar || L.phpvar)) {
+            // "$var" and "${var}" inside a double-quoted string are variables, not text.
+            const text = code.slice(i, j), re = L.shvar ? /\$(?:\{[^}\n]*\}|[A-Za-z_]\w*|[0-9@#?*$!-])/g : /\$[A-Za-z_]\w*/g;
+            let last = 0, m;
+            while ((m = re.exec(text))) { if (m.index > last) put("str", text.slice(last, m.index)); put("var", m[0]); last = m.index + m[0].length; }
+            if (last < text.length) put("str", text.slice(last));
+          } else put(cls, code.slice(i, j));
+          i = j; continue;
+        }
+        if (L.phpvar && c === "$") { const v = sticky(PHPVAR, i); if (v) { put("var", v); i += v.length; continue; } }
+        if (L.shvar && c === "$") { const v = sticky(SHVAR, i); if (v) { put("var", v); i += v.length; continue; } }
+        if (L.deco && c === "@") { const v = sticky(DECO, i); if (v) { put("attr", v); i += v.length; continue; } }
+        if (c >= "0" && c <= "9") { const v = sticky(NUM, i); if (v) { put("num", v); i += v.length; continue; } }
+        if (/[A-Za-z_$\u00C0-\uFFFF]/.test(c)) {
+          const w = sticky(IDENT, i);
+          if (w) {
+            const key = L.ci ? w.toLowerCase() : w;
+            let k = i + w.length; while (code[k] === " " || code[k] === "\t") k++;
+            if (L.kw.has(key)) put("kw", w);
+            else if (L.rust && code[i + w.length] === "!" && code[i + w.length + 1] !== "=") { put("mac", w + "!"); i += 1; }
+            else if (code[k] === "(") put("fn", w);
+            else if (L.ty.has(w) || /^[A-Z][a-z0-9]/.test(w)) put("typ", w);
+            else if (/^[A-Z][A-Z0-9_]+$/.test(w)) put("num", w);
+            else plain += w;
+            i += w.length; continue;
+          }
+        }
+        plain += c; i++;
+      }
+      flush();
+      return out;
+    }
+
+    function markup(code) {
+      let out = "", i = 0; const n = code.length;
+      const span = (cls, text) => `<span class="t-${cls}">${esc(text)}</span>`;
+      while (i < n) {
+        if (code.startsWith("<!--", i)) { let e = code.indexOf("-->", i + 4); e = e < 0 ? n : e + 3; out += span("com", code.slice(i, e)); i = e; continue; }
+        if (code[i] === "<" && /[A-Za-z!\/?]/.test(code[i + 1] || "")) {
+          let j = i + 1, q = null;
+          for (; j < n; j++) { const ch = code[j]; if (q) { if (ch === q) q = null; } else if (ch === '"' || ch === "'") q = ch; else if (ch === ">") break; }
+          const tag = code.slice(i, Math.min(n, j + 1));
+          const m = tag.match(/^(<\/?[!?]?)([^\s>\/]*)([\s\S]*?)(\/?\??>?)$/);
+          if (m) {
+            out += esc(m[1]) + span("tag", m[2]);
+            out += m[3].replace(/(\s*)([^\s=\/>]+)(?:(\s*=\s*)("[^"]*"|'[^']*'|[^\s>]+))?|([\s\S])/g, (all, sp, name, eq, val, other) =>
+              other !== undefined ? esc(other) : esc(sp || "") + span("atr", name) + (eq ? esc(eq) : "") + (val ? span("str", val) : ""));
+            out += esc(m[4]);
+          } else out += esc(tag);
+          i = Math.min(n, j + 1); continue;
+        }
+        let e = code.indexOf("<", i + 1); if (e < 0) e = n;
+        out += esc(code.slice(i, e)); i = e;
+      }
+      return out;
+    }
+
+    function css(code) {
+      let out = "", i = 0, depth = 0; const n = code.length;
+      const span = (cls, text) => `<span class="t-${cls}">${esc(text)}</span>`;
+      while (i < n) {
+        const c = code[i];
+        if (code.startsWith("/*", i)) { let e = code.indexOf("*/", i + 2); e = e < 0 ? n : e + 2; out += span("com", code.slice(i, e)); i = e; continue; }
+        if (c === '"' || c === "'") { let j = i + 1; while (j < n && code[j] !== c && code[j] !== "\n") j += code[j] === "\\" ? 2 : 1; j = Math.min(n, code[j] === c ? j + 1 : j); out += span("str", code.slice(i, j)); i = j; continue; }
+        if (c === "{") { depth++; out += "{"; i++; continue; }
+        if (c === "}") { depth = Math.max(0, depth - 1); out += "}"; i++; continue; }
+        if (c === "@") { const w = (code.slice(i).match(/^@[\w-]*/) || ["@"])[0]; out += span("kw", w); i += w.length; continue; }
+        if (depth === 0) {
+          // A selector: everything up to the next "{".
+          let e = i; while (e < n && code[e] !== "{" && !code.startsWith("/*", e) && code[e] !== "}") e++;
+          if (e === i) { out += esc(c); i++; continue; }
+          const text = code.slice(i, e), trimmed = text.replace(/\s+$/, "");
+          out += (/^\s*$/.test(text) ? esc(text) : span("tag", trimmed) + esc(text.slice(trimmed.length))); i = e; continue;
+        }
+        const rest = code.slice(i, i + 80);
+        const prop = rest.match(/^[\w-]+(?=\s*:)/);
+        if (prop) { out += span("prop", prop[0]); i += prop[0].length; continue; }
+        const num = rest.match(/^(?:#[\da-fA-F]{3,8}\b|-?\d*\.?\d+(?:px|em|rem|%|vh|vw|s|ms|deg|fr|ch)?)/);
+        if (num && !/[\w-]/.test(code[i - 1] || "")) { out += span("num", num[0]); i += num[0].length; continue; }
+        const fn = rest.match(/^[\w-]+(?=\()/);
+        if (fn) { out += span("fn", fn[0]); i += fn[0].length; continue; }
+        if (code.startsWith("!important", i)) { out += span("kw", "!important"); i += 10; continue; }
+        out += esc(c); i++;
+      }
+      return out;
+    }
+
+    function conf(code) {
+      const V = { kw: set("true false null yes no on off"), ty: set(""), lc: ["#"], q: ['"', "'"] };
+      return code.split("\n").map((line) => {
+        if (/^\s*[#;]/.test(line)) return `<span class="t-com">${esc(line)}</span>`;
+        if (/^\s*\[\[?[^\]]+\]\]?\s*$/.test(line)) return `<span class="t-typ">${esc(line)}</span>`;
+        const m = line.match(/^(\s*(?:-\s+)?)([\w.\-\/"'$]+)(\s*[:=])(.*)$/);
+        if (m) return esc(m[1]) + `<span class="t-prop">${esc(m[2])}</span>${esc(m[3])}` + generic(m[4], V);
+        return generic(line, V);
+      }).join("\n");
+    }
+
+    // One <span class="dl …"> per line (a block each), so added/removed lines can be tinted across the whole width. Every
+    // line but the last keeps its "\n" inside the span: the text of the block is unchanged.
+    function diffLines(code, fileLang) {
+      const lines = code.split("\n"); let part = "";
+      return lines.map((line, k) => {
+        const nl = k < lines.length - 1 ? "\n" : "";
+        let cls = "", inner;
+        if (/^<{5,9}\s*SEARCH\s*$/i.test(line)) { part = "del"; cls = "dm"; }
+        else if (/^={5,9}\s*$/.test(line) && part) { part = "add"; cls = "dm"; }
+        else if (/^>{5,9}\s*REPLACE\s*$/i.test(line)) { part = ""; cls = "dm"; }
+        else if (part) cls = part;
+        else if (/^@@/.test(line)) cls = "hunk";
+        else if (/^(\+\+\+|---) /.test(line) || /^diff --git/.test(line)) cls = "dm";
+        else if (/^\+/.test(line)) cls = "add";
+        else if (/^-/.test(line)) cls = "del";
+        if (cls === "dm" || cls === "hunk" || !fileLang) inner = esc(line);
+        else if (!part && (cls === "add" || cls === "del")) inner = `<span class="t-sign">${esc(line[0])}</span>` + body(line.slice(1), fileLang);
+        else inner = body(line, fileLang);
+        return `<span class="dl${cls ? " dl-" + cls : ""}">${inner}${nl}</span>`;
+      }).join("");
+    }
+
+    function body(code, lang) {
+      switch (lang) {
+        case "json": return generic(code, { kw: set("true false null"), ty: set(""), q: ['"'] }, true);
+        case "html": return markup(code);
+        case "css": return css(code);
+        case "conf": return conf(code);
+        default: return LANG[lang] ? generic(code, LANG[lang]) : esc(code);
+      }
+    }
+
+    const MAX = 120000;
+    // `diffy`: a patch, an agent preview or a diff: tinted lines. `file` and `tag` choose the language.
+    return function highlight(code, tag, file, diffy) {
+      try {
+        if (code.length > MAX) return esc(code);
+        const lang = langOf(tag, file, code);
+        if (diffy || lang === "diff") return diffLines(code, lang === "diff" ? langOf("", file, "") : lang);
+        return lang ? body(code, lang) : esc(code);
+      } catch (e) { return esc(code); }
+    };
+  })();
+
+  // The theme comes from the IDE (variables), and a webview does not always report `prefers-color-scheme`: read the
+  // background that is actually painted and choose the light or dark palette from it.
+  function applyTheme() {
+    const m = getComputedStyle(document.body).backgroundColor.match(/[\d.]+/g);
+    if (!m || m.length < 3) return;
+    const lum = (0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2]) / 255;
+    const theme = lum > 0.55 ? "light" : "dark";
+    if (document.documentElement.getAttribute("data-theme") !== theme) document.documentElement.setAttribute("data-theme", theme);
+  }
+  applyTheme();
+  new MutationObserver(applyTheme).observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
+  window.addEventListener("focus", applyTheme);
+  if (window.matchMedia) window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", applyTheme);
+
   const blockOpen = {}; // user's choice per block: key -> true/false
   function hashOf(s) { let x = 5381; for (let i = 0; i < s.length; i++) x = ((x << 5) + x + s.charCodeAt(i)) | 0; return (x >>> 0).toString(36); }
   function renderMarkdown(src, scope) {
@@ -394,14 +752,15 @@
           if (fitsFile(fence[1], newHint, code)) { makeFile = newHint; newHint = ""; newStrong = false; }
         } else { newHint = ""; newStrong = false; }
         const lineCount = code.length;
-        const open = key in blockOpen ? blockOpen[key] : (scope === "stream" || (totalBlocks <= 1 && lineCount <= 15));
+        // Open by default when the answer has few, short blocks (the colours are the point); long ones stay collapsed.
+        const open = key in blockOpen ? blockOpen[key] : (scope === "stream" || (totalBlocks <= 3 && lineCount <= 30));
         const isPatch = code.some((l) => /^\s*<{5,9}\s*SEARCH\s*$/i.test(l));
         const label = isPreview ? (L === "pt" ? `Prévia: ${previewPath || "alteração"}` : `Preview: ${previewPath || "change"}`)
           : isAgent ? (L === "pt" ? "Ações do agente" : "Agent actions") : forFile || makeFile || (isPatch ? t("patch") : fence[1] ? fence[1].toUpperCase() : t("code"));
         const meta = (forFile && fence[1] ? fence[1] + " · " : "") + t("nLines", lineCount);
         out.push(`<div class="pre" data-key="${esc(key)}" data-open="${open ? 1 : 0}" data-file="${esc(forFile)}" data-new="${esc(makeFile)}" data-patch="${isPatch ? 1 : 0}" data-agent="${isAgent ? 1 : 0}"><div class="phead"><span class="tog">${open ? "▾" : "▸"}</span><span class="pname">${esc(label)}</span><span class="pmeta">${esc(meta)}</span><span class="acts">${previewItem ? proposalButtons(previewItem, "path") : ""}${makeFile && !isPatch ? `<button class="apply" data-create data-file="${esc(makeFile)}" title="${esc(t("createTip", makeFile))}">${t("createFile")}</button>` : S.targets.length && !isAgent ? (isPatch
           ? `<button class="apply" data-apply data-file="${esc(forFile)}" title="${esc(forFile || (S.targets.length === 1 ? S.targets[0].name : ""))}">${t("apply")}</button>`
-          : `<button data-diff data-file="${esc(forFile)}">${t("diff")}</button><button class="apply" data-apply data-file="${esc(forFile)}" title="${esc(forFile || (S.targets.length === 1 ? S.targets[0].name : ""))}">${t("apply")}</button>`) : ""}<button data-copy>${t("copy")}</button></span></div><pre><code>${esc(code.join("\n"))}</code></pre></div>`);
+          : `<button data-diff data-file="${esc(forFile)}">${t("diff")}</button><button class="apply" data-apply data-file="${esc(forFile)}" title="${esc(forFile || (S.targets.length === 1 ? S.targets[0].name : ""))}">${t("apply")}</button>`) : ""}<button data-copy>${t("copy")}</button></span></div><pre><code>${HL(code.join("\n"), isPreview ? "" : fence[1], isPreview ? previewPath : (forFile || makeFile), isPreview || isPatch)}</code></pre></div>`);
         continue;
       }
       let m;
@@ -692,6 +1051,14 @@
 
   function renderMessages() {
     const box = $("#messages");
+    // Redraw without throwing the reader around: if they scrolled up, stay where they were; only a reader who is at the
+    // bottom (pinned) follows the new content.
+    const wasPinned = pinned, keepTop = box.scrollTop;
+    scrollGuard(() => renderMessagesInner(box));
+    if (wasPinned) scrollDown(true);
+    else { scrollGuard(() => { box.scrollTop = keepTop; }); updateJump(); }
+  }
+  function renderMessagesInner(box) {
     box.textContent = "";
     const msgs = (S.chat && S.chat.messages) || [];
     if (!msgs.length && !localMsgs.some((m) => m.role !== "note") && !streaming) {
@@ -718,7 +1085,6 @@
       paintStream();
     }
     if (!streaming) renderProposalsCard();
-    scrollDown(true);
   }
 
   // While an answer streams, the agent's XML actions are not for reading: a short note stands in for them. When the
@@ -735,13 +1101,58 @@
     let html = "";
     if (streaming.thinking && !streaming.text) html += `<div class="think">${esc(streaming.thinking)}</div>`;
     html += renderMarkdown(hideActions(streaming.text || ""), "stream") || (streaming.thinking ? "" : `<span class="waiting"><span class="dots"><i></i><i></i><i></i></span>${esc(activityLabel() || t("phConnecting", providerName(S.provider)))}</span>`);
-    streaming.el.innerHTML = html;
-    if (streaming.text) streaming.el.lastElementChild && streaming.el.lastElementChild.classList.add("cursor");
+    // The bubble is rebuilt on every chunk. Holding its height while that happens keeps the page from collapsing and
+    // bouncing the scroll position (the browser clamps scrollTop when the content gets shorter for a moment).
+    const el = streaming.el;
+    const h = el.offsetHeight;
+    scrollGuard(() => {
+      if (h > parseFloat(el.style.minHeight || 0)) el.style.minHeight = h + "px";
+      el.innerHTML = html;
+    });
+    if (streaming.text) el.lastElementChild && el.lastElementChild.classList.add("cursor");
   }
 
+  // ---------- scrolling ----------
+  // `pinned`: the reader is following the bottom. Only the READER changes it: scrolling up unpins at once (wheel, touch,
+  // keys or the scrollbar), and reaching the bottom pins again. Scroll events the page causes itself (redrawing the
+  // messages, a bubble that grows) are fenced by `scrollGuard` and never count as the reader's intent. Before, any scroll
+  // event could re-pin, so the browser clamping the position during a redraw pulled the reader back to the bottom.
   let pinned = true;
-  $("#messages").addEventListener("scroll", () => { const m = $("#messages"); pinned = m.scrollHeight - m.scrollTop - m.clientHeight < 60; });
-  function scrollDown(force) { if (force || pinned) { const m = $("#messages"); m.scrollTop = m.scrollHeight; } }
+  let guarded = 0, lastTop = 0, touchY = 0;
+  const msgsEl = $("#messages");
+  const nearBottom = () => msgsEl.scrollHeight - msgsEl.scrollTop - msgsEl.clientHeight < 24;
+  function scrollGuard(fn) {
+    guarded++;
+    try { fn(); } finally { requestAnimationFrame(() => { guarded = Math.max(0, guarded - 1); lastTop = msgsEl.scrollTop; }); }
+  }
+  msgsEl.addEventListener("scroll", () => {
+    const top = msgsEl.scrollTop;
+    if (!guarded) {
+      if (top < lastTop - 1) pinned = false; // the reader went up
+      else if (nearBottom()) pinned = true; // the reader came back down
+    }
+    lastTop = top;
+    updateJump();
+  }, { passive: true });
+  // Intent comes before the scroll event: a redraw that lands between them must already know the reader left.
+  msgsEl.addEventListener("wheel", (e) => { if (e.deltaY < 0 && msgsEl.scrollTop > 0) { pinned = false; updateJump(); } }, { passive: true });
+  msgsEl.addEventListener("touchstart", (e) => { touchY = e.touches[0].clientY; }, { passive: true });
+  msgsEl.addEventListener("touchmove", (e) => { if (e.touches[0].clientY > touchY + 4) { pinned = false; updateJump(); } touchY = e.touches[0].clientY; }, { passive: true });
+  window.addEventListener("keydown", (e) => { if (["PageUp", "ArrowUp", "Home"].includes(e.key) && !/^(INPUT|TEXTAREA|SELECT)$/.test((e.target || {}).tagName || "")) { pinned = false; updateJump(); } });
+  function scrollDown(force) {
+    if (!force && !pinned) { updateJump(); return; }
+    scrollGuard(() => { msgsEl.scrollTop = msgsEl.scrollHeight; });
+    pinned = true;
+    updateJump();
+  }
+  // "Jump to the bottom": shown when the reader is away from it, with a hint if the answer is still being written.
+  function updateJump() {
+    const btn = $("#jump");
+    const away = !pinned && !nearBottom();
+    btn.hidden = !away;
+    if (away) $("#jumptxt").textContent = streaming ? (L === "pt" ? "Resposta chegando · ir para o fim" : "Answer in progress · jump to bottom") : (L === "pt" ? "Ir para o fim" : "Jump to bottom");
+  }
+  $("#jump").addEventListener("click", () => { pinned = true; scrollDown(true); });
 
   // ------------------------------------------------------------------------------------- files from the computer
   //
@@ -1097,7 +1508,7 @@
           meta.textContent = `${lastUsage.input} → ${lastUsage.output} ${t("tokens")}` + (m.stopped ? ` · ${t("stopped")}` : "");
           $("#messages").appendChild(meta);
         }
-        scrollDown(true);
+        scrollDown();
         break;
       }
       case "error":

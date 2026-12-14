@@ -256,6 +256,54 @@ caso('relay: reiniciar o relay não perde a resposta em andamento nem a fila', a
   await extensao('POST', '/event', { id: naFila.json.id, type: 'done', text: 'ok' });
 });
 
+caso('relay: uma SEGUNDA extensão pedindo trabalho não derruba o job da primeira (o bug dos dois navegadores)', async () => {
+  const pedido = await plugin('POST', '/ask', { conv: 'c9', text: 'pergunta da extensão A' });
+  const pegaA = await extensao('POST', '/job', { instance: 'A' });
+  assert.strictEqual(pegaA.json.id, pedido.json.id);
+  // Outro navegador com a mesma extensão (um perfil, o Chrome de teste...) pergunta se há trabalho, várias vezes.
+  for (let i = 0; i < 3; i++) {
+    const vazio = await extensao('POST', '/job', { instance: 'B' });
+    assert.strictEqual(vazio.status, 204);
+  }
+  const durante = await plugin('GET', `/result?id=${pedido.json.id}`);
+  assert.strictEqual(durante.json.done, false, 'o job da extensão A continua em andamento');
+  assert.strictEqual(durante.json.error, null);
+  await extensao('POST', '/event', { id: pedido.json.id, type: 'done', text: 'resposta da A' });
+  const fim = await plugin('GET', `/result?id=${pedido.json.id}`);
+  assert.strictEqual(fim.json.text, 'resposta da A');
+});
+
+caso('relay: se a PRÓPRIA extensão volta pedindo trabalho com o job dela em andamento, aí sim ele é dado como interrompido', async () => {
+  const pedido = await plugin('POST', '/ask', { conv: 'c10', text: 'pergunta' });
+  await extensao('POST', '/job', { instance: 'A' });
+  await extensao('POST', '/job', { instance: 'B' }); // outra: não conta
+  assert.strictEqual((await plugin('GET', `/result?id=${pedido.json.id}`)).json.done, false);
+  await extensao('POST', '/job', { instance: 'A' }); // a dona voltou ociosa: perdeu o job
+  const r = await plugin('GET', `/result?id=${pedido.json.id}`);
+  assert.strictEqual(r.json.done, true);
+  assert.ok(r.json.error.startsWith('A resposta foi interrompida'));
+});
+
+caso('relay: duas extensões esperando ao mesmo tempo não se expulsam; o job vai para quem estiver esperando', async () => {
+  const resolvido = { A: false, B: false };
+  const esperaA = extensao('POST', '/job?wait=1500', { instance: 'A' }).then((r) => ((resolvido.A = true), r));
+  await new Promise((r) => setTimeout(r, 80));
+  const esperaB = extensao('POST', '/job?wait=1500', { instance: 'B' }).then((r) => ((resolvido.B = true), r));
+  await new Promise((r) => setTimeout(r, 80));
+  // Antes, a espera da B expulsava a da A (204 imediato) e as duas ficavam se expulsando em ciclo.
+  assert.deepStrictEqual(resolvido, { A: false, B: false }, 'nenhuma foi expulsa pela outra');
+
+  const pedido = await plugin('POST', '/ask', { conv: 'c11', text: 'quem pega?' });
+  await new Promise((r) => setTimeout(r, 200));
+  assert.strictEqual(Number(resolvido.A) + Number(resolvido.B), 1, 'só quem recebeu o job respondeu até agora');
+  const [a, b] = await Promise.all([esperaA, esperaB]);
+  const donos = [a, b].filter((r) => r.status === 200);
+  assert.strictEqual(donos.length, 1, 'exatamente uma extensão recebe o job');
+  assert.strictEqual(donos[0].json.id, pedido.json.id);
+  assert.strictEqual([a, b].filter((r) => r.status === 204).length, 1, 'a outra só volta vazia quando o prazo dela acaba');
+  await extensao('POST', '/event', { id: pedido.json.id, type: 'done', text: 'ok' });
+});
+
 // ------------------------------------------------------------------------------------------------ execução
 
 (async () => {

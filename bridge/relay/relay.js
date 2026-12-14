@@ -86,9 +86,13 @@ function loadState() {
 // The extension asks for a new job only when it is idle (it answers one question at a time). A job still "running"
 // at that moment was lost with the extension (reloaded or restarted mid-answer): tell the plugin now, instead of
 // letting it wait for an answer that will never come.
-function failOrphans() {
+//
+// Only the instance that OWNS the job can have lost it. More than one browser can run the extension at once (two
+// profiles, Chrome and Brave, a test browser): a second instance asking for work says nothing about the first one's job.
+// Instances that send no id (older extensions) share the owner "", which is the old single-extension behaviour.
+function failOrphans(who) {
   for (const job of jobs.values()) {
-    if (job.status !== 'running') continue;
+    if (job.status !== 'running' || (job.owner || '') !== who) continue;
     job.error = 'A resposta foi interrompida: a extensão do Chrome reiniciou no meio dela (por exemplo, ao ser recarregada). Pergunte de novo.';
     job.code = 'interrompido';
     job.phase = 'error';
@@ -98,7 +102,7 @@ function failOrphans() {
     scheduleSave();
   }
 }
-let waiter = null; // a pending long-poll from the extension: {res, timer}
+const waiters = []; // pending long-polls from the extensions: {res, timer, who}
 let extensionSeenAt = 0;
 let extensionInfo = {};
 
@@ -144,12 +148,13 @@ function fromPlugin(req) {
   return ok;
 }
 
-function handOutJob() {
+function handOutJob(who) {
   while (queue.length) {
     const id = queue.shift();
     const job = jobs.get(id);
     if (job && job.status === 'queued') {
       job.status = 'running';
+      job.owner = who;
       job.phase = 'picked';
       job.startedAt = Date.now();
       scheduleSave();
@@ -160,14 +165,15 @@ function handOutJob() {
 }
 
 function wake() {
-  if (!waiter) return;
-  const job = handOutJob();
-  if (!job) return;
-  log(`job ${job.id.slice(0, 8)} handed to the waiting extension`);
-  clearTimeout(waiter.timer);
-  const { res } = waiter;
-  waiter = null;
-  send(res, 200, job, corsFor(res.req));
+  while (waiters.length) {
+    const waiter = waiters[0];
+    const job = handOutJob(waiter.who);
+    if (!job) return;
+    waiters.shift();
+    log(`job ${job.id.slice(0, 8)} handed to the waiting extension`);
+    clearTimeout(waiter.timer);
+    send(waiter.res, 200, job, corsFor(waiter.res.req));
+  }
 }
 
 function corsFor(req) {
@@ -302,28 +308,37 @@ const server = http.createServer(async (req, res) => {
     if (path === '/job' && (req.method === 'GET' || req.method === 'POST')) {
       if (!fromExtension(req)) return send(res, 403, { error: 'forbidden' });
       extensionSeenAt = Date.now();
-      failOrphans();
-      const now = handOutJob();
+      const body = req.method === 'POST' ? await readBody(req).catch(() => ({})) : {};
+      const who = String((body && body.instance) || '').slice(0, 64);
+      failOrphans(who);
+      const now = handOutJob(who);
       if (now) {
         log(`job ${now.id.slice(0, 8)} handed to the extension`);
         return send(res, 200, now, corsFor(req));
       }
       const waitMs = Math.min(Number(url.searchParams.get('wait') || 0), 25000);
       if (!waitMs) return send(res, 204, undefined, corsFor(req));
-      if (waiter) {
-        clearTimeout(waiter.timer);
-        send(waiter.res, 204, undefined, corsFor(waiter.res.req));
+      // Uma espera por instância: a mesma extensão perguntando de novo troca a antiga; outra extensão não a expulsa.
+      for (let i = waiters.length - 1; i >= 0; i--) {
+        if (waiters[i].who === who) {
+          clearTimeout(waiters[i].timer);
+          send(waiters[i].res, 204, undefined, corsFor(waiters[i].res.req));
+          waiters.splice(i, 1);
+        }
       }
-      const timer = setTimeout(() => {
-        waiter = null;
+      const waiter = { res, timer: null, who };
+      waiter.timer = setTimeout(() => {
+        const at = waiters.indexOf(waiter);
+        if (at >= 0) waiters.splice(at, 1);
         extensionSeenAt = Date.now();
         send(res, 204, undefined, corsFor(req));
       }, waitMs);
-      waiter = { res, timer };
+      waiters.push(waiter);
       req.on('close', () => {
-        if (waiter && waiter.res === res) {
-          clearTimeout(timer);
-          waiter = null;
+        const at = waiters.indexOf(waiter);
+        if (at >= 0) {
+          clearTimeout(waiter.timer);
+          waiters.splice(at, 1);
         }
       });
       return;

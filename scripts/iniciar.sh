@@ -1,8 +1,8 @@
 #!/bin/sh
 # Inicia tudo, em ordem: compila o agente gemfix, atualiza o plugin no OpenIDEA, abre o Chrome com a ponte
-# do Gemini e, se você passar um projeto Rust, mostra os erros dele e os pedidos que iriam ao Gemini.
+# do Gemini e, se você passar um projeto Rust, abre a sessão interativa do gemfix nele.
 #   scripts/iniciar.sh                        agente + plugin + Chrome/ponte
-#   scripts/iniciar.sh ~/meu-projeto-rust     o mesmo e, no fim, roda o gemfix nesse projeto
+#   scripts/iniciar.sh ~/meu-projeto-rust     o mesmo e, no fim, abre o gemfix (sessão interativa) nesse projeto
 #   scripts/iniciar.sh --sem-plugin           não recompila nem revincula o plugin (mais rápido)
 #   scripts/iniciar.sh --sem-chrome           não abre o Chrome nem espera a ponte
 # Pode rodar quantas vezes quiser: o que já está de pé é só conferido.
@@ -72,12 +72,13 @@ else
   esac
 fi
 
-if [ -n "$PROJETO" ]; then
-  titulo "gemfix em $PROJETO"
-  "$GEMFIX" "$PROJETO" || falha "o gemfix terminou com erro"
-fi
-
 echo
 ok "tudo iniciado"
 [ "$PLUGIN" = 1 ] && echo "  No OpenIDEA: Settings > Plugins > Multi Chat > Reload from disk (ou ⌘⇧A > Reload Plugins)."
 echo "  Estado completo: scripts/status.sh"
+echo "  Para usar o agente num projeto: $GEMFIX -C <projeto>   (ou /caminho/do/gemfix status --token)"
+
+if [ -n "$PROJETO" ]; then
+  titulo "gemfix em $PROJETO"
+  exec "$GEMFIX" -C "$PROJETO"
+fi

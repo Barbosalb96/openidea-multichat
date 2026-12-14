@@ -160,3 +160,43 @@ $('testar').onclick = async () => {
 $('versao').textContent = 'v' + chrome.runtime.getManifest().version;
 carregar();
 setInterval(pintarGemini, 4000);
+
+
+// ------------------------------------------------------------------------------------------------ agente gemfix
+
+const GEMFIX_ESTADOS = {
+  conectado: { classe: 'ok', texto: 'gemfix conectado' },
+  desconectado: { classe: 'wait', texto: 'gemfix: aguardando' },
+  sem_token: { classe: 'bad', texto: 'gemfix: falta o token' },
+};
+
+async function mostrarGemfix() {
+  const { gemfix = {}, status = {} } = await chrome.storage.local.get(['gemfix', 'status']);
+  const estado = GEMFIX_ESTADOS[status.gemfix] || (gemfix.token ? GEMFIX_ESTADOS.desconectado : GEMFIX_ESTADOS.sem_token);
+  $('dotGemfix').className = 'dot ' + estado.classe;
+  $('txtGemfix').textContent = estado.texto;
+  $('gfDetalhe').textContent = status.gemfix === 'sem_token' || !gemfix.token ? 'Falta o token.' : status.gemfixDetalhe || '';
+  // O token nunca volta para a tela: só se sabe que existe.
+  if (document.activeElement !== $('gfToken')) $('gfToken').placeholder = gemfix.token ? '••••••••  (token salvo)' : 'token do gemfix';
+  if (document.activeElement !== $('gfPorta')) $('gfPorta').value = gemfix.porta || '';
+}
+
+$('gfSalvar').addEventListener('click', async () => {
+  const { gemfix = {} } = await chrome.storage.local.get('gemfix');
+  const token = $('gfToken').value.trim() || gemfix.token || '';
+  const porta = Number($('gfPorta').value) || 0;
+  await chrome.storage.local.set({ gemfix: { token, porta: porta >= 1 && porta <= 65535 ? porta : 0 } });
+  $('gfToken').value = '';
+  mostrarGemfix();
+});
+
+chrome.storage.onChanged.addListener((mudancas, area) => {
+  if (area === 'local' && (mudancas.gemfix || mudancas.status)) mostrarGemfix();
+});
+$('gfAgora').addEventListener('click', () => {
+  chrome.runtime.sendMessage({ target: 'multichat-bridge-bg', tipo: 'gemfix', acao: 'reconectar' }).catch(() => {});
+  setTimeout(mostrarGemfix, 800);
+});
+// Abrir o popup acorda o service worker e já tenta conectar.
+chrome.runtime.sendMessage({ target: 'multichat-bridge-bg', tipo: 'gemfix', acao: 'conectar' }).catch(() => {});
+mostrarGemfix();

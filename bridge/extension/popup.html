@@ -77,6 +77,18 @@
   <div id="avisoDownload" class="muted" style="color:var(--err)"></div>
 </section>
 
+<section>
+  <div class="row between"><b>Agente gemfix</b><span class="muted"><span class="dot" id="dotGemfix"></span><span id="txtGemfix">gemfix</span></span></div>
+  <div class="muted" style="margin:4px 0 6px">No terminal, rode <b>gemfix token | pbcopy</b> e cole o token aqui. É só uma vez.</div>
+  <div class="muted" id="gfDetalhe" style="margin:0 0 6px"></div>
+  <div class="row">
+    <input id="gfToken" type="password" placeholder="token do gemfix" autocomplete="off" spellcheck="false" style="flex:1; min-width:0; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 3px 7px;">
+    <input id="gfPorta" type="number" min="1" max="65535" placeholder="47832" style="width:70px; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 3px 7px;">
+    <button id="gfSalvar" class="primary">Salvar</button>
+  </div>
+  <div class="row" style="margin-top:6px"><button id="gfAgora">Conectar agora</button></div>
+</section>
+
 <section class="row between" style="border-bottom:0; padding-bottom:4px">
   <b>Últimas perguntas</b>
   <button id="limpar" class="danger">Limpar histórico</button>
