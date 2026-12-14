@@ -4,6 +4,7 @@
 
 pub mod agent;
 pub mod analyze;
+pub mod anthropic;
 pub mod agent_loop;
 pub mod api;
 pub mod apply;
