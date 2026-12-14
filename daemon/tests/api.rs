@@ -517,3 +517,11 @@ async fn a_plain_answer_is_not_corrected() {
     assert_eq!(content_of(&body), "Pronto, é só isso.");
     assert_eq!(ext.calls(), 1);
 }
+
+#[tokio::test]
+async fn health_says_the_server_speaks_messages() {
+    let env = env().await;
+    let (status, _, body) = http(&env, "GET", "/health", None, None, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({ "ok": true, "messages": true }));
+}

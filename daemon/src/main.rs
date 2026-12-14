@@ -223,6 +223,9 @@ async fn claude(cfg: &Config, port: u16, api_port: u16, root: &std::path::Path, 
     let exe = std::env::var_os("GEMFIX_CLAUDE").map(PathBuf::from).or_else(|| find_in_path("claude")).context("não achei o `claude` no PATH (ou aponte um com GEMFIX_CLAUDE=/caminho)")?;
     let api_addr = SocketAddr::from(([127, 0, 0, 1], api_port));
     let _servers = if TcpStream::connect_timeout(&api_addr, Duration::from_millis(300)).is_ok() {
+        if !server_speaks_messages(api_addr) {
+            anyhow::bail!("já há um gemfix rodando em {api_addr}, mas de uma versão anterior (ele não conhece o formato do Claude Code e devolveria 404). Feche-o (Ctrl-C no `gemfix opencode` ou `gemfix serve` que está aberto) e rode `gemfix claude` de novo");
+        }
         eprintln!("gemfix: usando o `gemfix serve` que já está rodando em {api_addr}");
         None
     } else {
@@ -238,6 +241,16 @@ async fn claude(cfg: &Config, port: u16, api_port: u16, root: &std::path::Path, 
     }
     let status = cmd.status().await.context("não consegui abrir o claude")?;
     Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8))
+}
+
+/// Pergunta ao servidor em execução (`GET /health`) se ele entende o formato do Claude Code.
+fn server_speaks_messages(addr: SocketAddr) -> bool {
+    use std::io::{Read, Write};
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else { return false };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+    let req = format!("GET /health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    let mut text = String::new();
+    s.write_all(req.as_bytes()).ok().and_then(|()| s.read_to_string(&mut text).ok()).is_some() && api::health_supports_messages(&text)
 }
 
 fn find_in_path(name: &str) -> Option<PathBuf> {

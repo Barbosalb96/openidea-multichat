@@ -324,7 +324,7 @@ async fn handle_connection(state: &State, mut stream: TcpStream) -> std::io::Res
         return write_json(&mut stream, 403, &error_body("CORS não é permitido", "forbidden")).await;
     }
     if req.path == "/health" && req.method == "GET" {
-        return write_json(&mut stream, 200, &json!({ "ok": true })).await;
+        return write_json(&mut stream, 200, &json!({ "ok": true, "messages": true })).await;
     }
 
     let bearer = req.headers.get("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("").trim();
@@ -681,6 +681,13 @@ fn status_for(error: &BridgeError) -> (u16, &'static str) {
         BridgeError::Secret(_) => (400, "invalid_request_error"),
         _ => (502, "server_error"),
     }
+}
+
+/// A resposta de `GET /health` (o texto HTTP inteiro) diz que o servidor entende `/v1/messages`? Um servidor de uma versão
+/// anterior responde só `{"ok":true}`: quem o reaproveita para o Claude Code leva um 404 que parece "problema no modelo".
+pub fn health_supports_messages(response: &str) -> bool {
+    let body = response.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+    serde_json::from_str::<Value>(body.trim()).ok().and_then(|v| v.get("messages").and_then(Value::as_bool)).unwrap_or(false)
 }
 
 /// O resultado de um pedido ao Gemini, com as contagens que os dois formatos de resposta (OpenAI e Anthropic) mostram.
@@ -1434,5 +1441,15 @@ mod tests {
         for no in ["Pronto, criei o arquivo src/a.rs.", "O projeto usa Rust; o main.rs chama run().", "Não tenho certeza se isso compila, mas a lógica está certa.", ""] {
             assert!(!looks_like_refusal(no), "{no}");
         }
+    }
+
+    #[test]
+    fn health_tells_whether_the_server_speaks_messages() {
+        let new = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"ok\":true,\"messages\":true}";
+        let old = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"ok\":true}";
+        assert!(health_supports_messages(new));
+        assert!(!health_supports_messages(old));
+        assert!(!health_supports_messages(""));
+        assert!(!health_supports_messages("HTTP/1.1 404 Not Found\r\n\r\nnada"));
     }
 }
