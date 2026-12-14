@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::api::{Param, ToolDef};
+use crate::apply::ApprovalMode;
 use crate::safety;
 
 pub const MAX_READ_CHARS: usize = 20_000;
@@ -356,6 +357,32 @@ pub async fn bash(root: &Path, args: &Value) -> ToolOutput {
     }
 }
 
+/// O que fazer antes de rodar uma ferramenta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    Run,
+    Ask,
+    Deny(&'static str),
+}
+
+/// A política do `/mode` para cada ferramenta. `rel`: o arquivo que `write`/`edit` vão alterar.
+pub fn gate(mode: ApprovalMode, tool: &str, rel: Option<&Path>, auto_allow: &[PathBuf]) -> Gate {
+    match tool {
+        "read" | "glob" | "grep" => Gate::Run,
+        "write" | "edit" => match mode {
+            ApprovalMode::DryRun => Gate::Deny("modo dry-run: nada é gravado"),
+            ApprovalMode::Confirm => Gate::Ask,
+            ApprovalMode::Auto if rel.is_some_and(|r| auto_allow.iter().any(|a| r.starts_with(a))) => Gate::Run,
+            ApprovalMode::Auto => Gate::Ask,
+        },
+        "bash" => match mode {
+            ApprovalMode::DryRun => Gate::Deny("modo dry-run: nenhum comando é executado"),
+            _ => Gate::Ask,
+        },
+        _ => Gate::Deny("ferramenta desconhecida"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -539,5 +566,37 @@ mod tests {
         let out = bash_with(dir.path(), "yes | head -c 100000", BASH_TIMEOUT).await;
         assert!(out.text.contains("[gemfix: cortado"), "{}", &out.text[..50]);
         assert!(out.text.chars().count() < MAX_OUTPUT_CHARS + 200);
+    }
+
+    #[test]
+    fn gate_leitura_sempre_roda() {
+        for mode in [ApprovalMode::DryRun, ApprovalMode::Confirm, ApprovalMode::Auto] {
+            for t in ["read", "glob", "grep"] {
+                assert_eq!(gate(mode, t, None, &[]), Gate::Run, "{t} {mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn gate_write_e_edit_seguem_o_modo() {
+        let allow = [PathBuf::from("src")];
+        for t in ["write", "edit"] {
+            assert!(matches!(gate(ApprovalMode::DryRun, t, Some(Path::new("src/a.rs")), &allow), Gate::Deny(_)));
+            assert_eq!(gate(ApprovalMode::Confirm, t, Some(Path::new("src/a.rs")), &allow), Gate::Ask);
+            assert_eq!(gate(ApprovalMode::Auto, t, Some(Path::new("src/a.rs")), &allow), Gate::Run);
+            assert_eq!(gate(ApprovalMode::Auto, t, Some(Path::new("notas.txt")), &allow), Gate::Ask);
+        }
+    }
+
+    #[test]
+    fn gate_bash_sempre_pergunta_e_dry_run_nega() {
+        assert!(matches!(gate(ApprovalMode::DryRun, "bash", None, &[]), Gate::Deny(_)));
+        assert_eq!(gate(ApprovalMode::Confirm, "bash", None, &[]), Gate::Ask);
+        assert_eq!(gate(ApprovalMode::Auto, "bash", None, &[]), Gate::Ask);
+    }
+
+    #[test]
+    fn gate_ferramenta_desconhecida_nega() {
+        assert!(matches!(gate(ApprovalMode::Auto, "rm", None, &[]), Gate::Deny(_)));
     }
 }

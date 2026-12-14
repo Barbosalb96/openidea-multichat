@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, IsTerminal, Write};
 
-use crate::agent::{Confirm, Event, Report, Ui};
+use crate::agent::{Approval, Confirm, Event, Report, Ui};
 use crate::apply::ChangeSet;
 use crate::verify::Verdict;
 
@@ -149,6 +149,26 @@ impl Ui for TermUi {
             "t" | "todas" | "a" | "all" => Confirm::All,
             _ => Confirm::No,
         }
+    }
+
+    fn approve(&mut self, approval: &Approval<'_>) -> bool {
+        println!("{} {}", self.yellow("●"), self.bold(approval.title));
+        if approval.detail.contains("\n--- ") || approval.detail.starts_with("--- ") {
+            self.print_diff(approval.detail);
+        } else {
+            for line in approval.detail.lines() {
+                println!("    {line}");
+            }
+        }
+        print!("  {} Permitir? [{}]im / [{}]ão: ", self.cyan("?"), self.bold("s"), self.bold("n"));
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        let read = tokio::task::block_in_place(|| std::io::stdin().lock().read_line(&mut line));
+        if !matches!(read, Ok(n) if n > 0) {
+            println!();
+            return false;
+        }
+        matches!(line.trim().to_lowercase().as_str(), "s" | "sim" | "y" | "yes")
     }
 }
 

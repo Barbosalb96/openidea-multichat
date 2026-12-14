@@ -185,9 +185,19 @@ pub enum Event<'a> {
     Done(&'a Report),
 }
 
+/// Um pedido de aprovação de uma ferramenta: `detail` é o diff ou o comando.
+pub struct Approval<'a> {
+    pub title: &'a str,
+    pub detail: &'a str,
+}
+
 pub trait Ui {
     fn event(&mut self, event: Event<'_>);
     fn confirm(&mut self, changes: &ChangeSet) -> Confirm;
+    /// Pergunta se o agente pode rodar uma ferramenta. Quem não tem como perguntar recusa.
+    fn approve(&mut self, _approval: &Approval<'_>) -> bool {
+        false
+    }
 }
 
 type ErrKey = (PathBuf, Option<String>, String);
