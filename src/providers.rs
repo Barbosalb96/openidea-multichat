@@ -162,6 +162,28 @@ pub fn builtin() -> Vec<Provider> {
             "https://console.mistral.ai/api-keys",
         ),
         p("ollama", "Ollama (local)", Protocol::OpenAi, "http://127.0.0.1:11434/v1", None, &[], ""),
+        p(
+            "gemini-app",
+            "Gemini App (local)",
+            Protocol::OpenAi,
+            "http://127.0.0.1:8000/v1",
+            None,
+            &[
+                "gemini-web",
+                "gemini-web-low",
+                "gemini-web-medium",
+                "gemini-web-high",
+                "helio",
+                "helio-low",
+                "helio-medium",
+                "helio-high",
+                "neom",
+                "neom-low",
+                "neom-medium",
+                "neom-high",
+            ],
+            "",
+        ),
     ]
 }
 
@@ -1654,6 +1676,16 @@ mod tests {
         // Every provider is exactly one of: an API, a website to open, or the bridge to the extension.
         assert!(builtin().iter().filter(|p| p.web_url.is_empty() && p.bridge_url.is_empty()).all(|p| !p.base_url.is_empty()));
         assert!(builtin().iter().all(|p| p.web_url.is_empty() || p.bridge_url.is_empty()));
+    }
+
+    #[test]
+    fn gemini_app_provider_is_local_and_keyless() {
+        let g = provider("gemini-app");
+        assert_eq!(g.base_url, "http://127.0.0.1:8000/v1");
+        assert!(g.secret.is_none());
+        assert!(g.models.iter().any(|m| m == "gemini-web"));
+        assert!(g.models.iter().any(|m| m == "helio"));
+        assert!(g.models.iter().any(|m| m == "neom"));
     }
 
     #[test]

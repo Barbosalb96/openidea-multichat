@@ -2546,6 +2546,15 @@ impl Chat {
                     let _ = host::open_url(url);
                 }
             }
+            "open-link" => {
+                // A link in an answer, clicked by the user: only plain web pages go to the browser.
+                let url = msg["url"].as_str().unwrap_or("");
+                if is_web_link(url) {
+                    let _ = host::open_url(url);
+                } else {
+                    self.post_error("Only http and https links can be opened.");
+                }
+            }
             "copy" => {
                 // The page waits for the answer: a copy that failed is said to have failed.
                 let id = msg["id"].clone();
@@ -2682,8 +2691,33 @@ impl Views for Chat {
 
 register_plugin!(Chat, views);
 
+/// A link the panel may open in the browser: http(s), with a host, no spaces or control characters.
+fn is_web_link(url: &str) -> bool {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
+    match rest {
+        Some(rest) => {
+            url.len() <= 4096
+                && !rest.is_empty()
+                && !rest.starts_with('/')
+                && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+        }
+        None => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_web_links_open() {
+        assert!(super::is_web_link("https://www.python.org/"));
+        assert!(super::is_web_link("http://en.wikipedia.org/wiki/Python_(programming_language)"));
+        assert!(!super::is_web_link("javascript:alert(1)"));
+        assert!(!super::is_web_link("file:///etc/passwd"));
+        assert!(!super::is_web_link("https://"));
+        assert!(!super::is_web_link("https:///x"));
+        assert!(!super::is_web_link("https://a b"));
+    }
+
     use super::*;
 
     fn sample_change() -> agent::Change {
