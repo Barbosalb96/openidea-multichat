@@ -340,7 +340,13 @@
     transition: border-color .12s, box-shadow .12s;
   }
   .composer:focus-within { border-color: color-mix(in srgb, var(--accent) 70%, var(--border)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
-  .composer textarea { display: block; width: 100%; border: 0; background: transparent; padding: 10px 12px 4px; min-height: 40px; max-height: 240px; }
+  .composer textarea {
+    display: block; width: 100%; min-width: 0; border: 0; background: transparent; padding: 10px 12px 4px;
+    min-height: 40px; max-height: 240px; line-height: 20px; overflow-x: hidden; overflow-y: hidden;
+    white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin;
+  }
+  .composer textarea.scroll { overflow-y: auto; }
+  .composer { min-width: 0; }
   .composer textarea:focus-visible { outline: none; }
   .composer .tools { display: flex; align-items: center; gap: 2px; padding: 4px 6px 6px; min-width: 0; }
   .composer .grow { flex: 1; }
@@ -430,7 +436,7 @@
 
   const STR = {
     en: {
-      emptyT: "Ask anything", emptyD: "Pick a provider and model above. Attach the open file to ask about your code.",
+      emptyT: "Ask anything", emptyD: "Pick a provider and model below. Attach the open file to ask about your code.",
       send: "Send", stop: "Stop", you: "You", ph: "Message… (Enter sends, Shift+Enter new line)",
       hint: "Keys stay in the OS keychain; the plugin never reads them.",
       needKey: (n) => `No API key for ${n}.`, getKey: "Get a key", addKey: "Open Settings › Plugins",
@@ -464,7 +470,7 @@
       permHint: "If a request is denied, allow the provider's host for Multi Chat in Settings › Plugins.",
     },
     pt: {
-      emptyT: "Pergunte qualquer coisa", emptyD: "Escolha o provedor e o modelo acima. Anexe o arquivo aberto para perguntar sobre seu código.",
+      emptyT: "Pergunte qualquer coisa", emptyD: "Escolha o provedor e o modelo abaixo. Anexe o arquivo aberto para perguntar sobre seu código.",
       send: "Enviar", stop: "Parar", you: "Você", ph: "Mensagem… (Enter envia, Shift+Enter quebra linha)",
       hint: "As chaves ficam no chaveiro do sistema; o plugin nunca as lê.",
       needKey: (n) => `Falta a chave de API de ${n}.`, getKey: "Obter chave", addKey: "Abrir Ajustes › Plugins",
@@ -1276,6 +1282,7 @@
   const setZoom = (z) => {
     zoomLevel = Math.min(2.5, Math.max(0.5, Math.round(z * 100) / 100));
     document.documentElement.style.zoom = zoomLevel;
+    if (typeof autosize === "function") requestAnimationFrame(() => autosize());
     try { localStorage.setItem(ZOOM_KEY, String(zoomLevel)); } catch (_) {}
   };
   setZoom(zoomLevel);
@@ -1817,7 +1824,18 @@
     pinned = true; renderMessages();
     setBusy(true);
   }
-  function autosize() { const i = $("#input"); i.style.height = "auto"; i.style.height = Math.min(i.scrollHeight, 180) + "px"; }
+  // Grows with the text up to 240 px, then scrolls. Redone when the panel changes width or zoom, since the text wraps
+  // differently: before, a height measured once left the text cut with scroll bars after the panel was resized.
+  const INPUT_MAX = 240;
+  function autosize() {
+    const i = $("#input");
+    i.style.height = "auto";
+    const want = Math.max(40, i.scrollHeight + 2);
+    i.style.height = Math.min(want, INPUT_MAX) + "px";
+    i.classList.toggle("scroll", want > INPUT_MAX);
+  }
+  if (window.ResizeObserver) { let lastW = 0; new ResizeObserver(([e]) => { const w = Math.round(e.contentRect.width); if (w !== lastW) { lastW = w; autosize(); } }).observe($(".composer")); }
+  window.addEventListener("resize", autosize);
 
   $("#send").addEventListener("click", send);
   $("#input").addEventListener("input", autosize);
@@ -1991,8 +2009,9 @@
       const file = ((ap || df).getAttribute("data-file") || "");
       if (ap) { lastApplyCode = code; lastApplyFile = file; post({ op: "apply", code, file }); }
       else {
+        // The plugin reads the file as it is now (it may have changed since it was attached).
         const f = S.targets.find((x) => x.name === file) || (S.targets.length === 1 ? S.targets[0] : null);
-        if (f) post({ op: "open-diff", left: f.text, right: code, leftLabel: L === "pt" ? "Atual" : "Current", rightLabel: L === "pt" ? "Proposto" : "Proposed", title: f.name, fileName: f.name });
+        if (f || file) post({ op: "open-diff", file: file || f.name, left: f ? f.text : "", right: code, leftLabel: L === "pt" ? "Atual" : "Current", rightLabel: L === "pt" ? "Proposto" : "Proposed", title: file || f.name, fileName: file || f.name });
         else toast(t("whichFile"), "error");
       }
       return;

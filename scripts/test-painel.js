@@ -220,6 +220,26 @@ async function tirarFoto(nome) {
   fs.writeFileSync(path.join(shotsAt, `painel-${nome}.png`), Buffer.from(r.data, 'base64'));
 }
 
+caso('CAIXA DE MENSAGEM: cresce com o texto, sem cortar nem barra horizontal, em qualquer largura e zoom', async () => {
+  await push(estado({ chat: { id: 'c9', messages: [] } }));
+  const medir = () => ev(`(() => { const i = document.querySelector("#input"), c = getComputedStyle(i); return { h: i.clientHeight, sh: i.scrollHeight, w: i.clientWidth, sw: i.scrollWidth, oy: c.overflowY }; })()`);
+  const texto = 'linha de texto comprida para quebrar várias vezes dentro da caixa de mensagem '.repeat(4) + '\nsegunda\nterceira';
+  await ev(`(() => { const i = document.querySelector("#input"); i.value = ${JSON.stringify(texto)}; i.dispatchEvent(new Event("input")); })()`);
+  await dormir(100);
+  for (const [largura, zoom] of [[460, 1], [300, 1], [460, 1.3], [380, 0.9]]) {
+    await cdp('Emulation.setDeviceMetricsOverride', { width: largura, height: 760, deviceScaleFactor: 1, mobile: false });
+    await ev(`document.documentElement.style.zoom = ${zoom}; window.dispatchEvent(new Event("resize"))`);
+    await dormir(200);
+    const m = await medir();
+    assert.ok(m.sw <= m.w + 1, `barra horizontal em ${largura}px zoom ${zoom}: ${JSON.stringify(m)}`);
+    assert.ok(m.oy === 'auto' || m.sh <= m.h + 2, `texto cortado em ${largura}px zoom ${zoom}: ${JSON.stringify(m)}`);
+  }
+  await ev(`(() => { const i = document.querySelector("#input"); i.value = ""; i.dispatchEvent(new Event("input")); document.documentElement.style.zoom = 1; })()`);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 460, height: 760, deviceScaleFactor: 1, mobile: false });
+  const vazio = await medir();
+  assert.ok(vazio.h <= 44, `vazia, a caixa volta a uma linha: ${JSON.stringify(vazio)}`);
+});
+
 (async () => {
   let falhas = 0;
   try {

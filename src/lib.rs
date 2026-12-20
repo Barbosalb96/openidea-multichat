@@ -19,7 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use openidea_plugin::host;
 use openidea_plugin::sse;
 use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
-use openidea_plugin::{Error, Event, HttpRequest, Invocation, LogLevel, Plugin, Range, TextEdit, register_plugin, text};
+use openidea_plugin::{ContentDiff, Error, Event, HttpRequest, Invocation, LogLevel, Plugin, Range, TextEdit, register_plugin, text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -2152,6 +2152,67 @@ impl Chat {
 
     /// Put one code block into the attached file it belongs to, as one undoable change. Nothing is posted here: the
     /// caller decides how to report it, so "apply" and "apply all" share this.
+    /// The attached file a code block is for, as it is now: the open editor, else the project's document, else what
+    /// was attached. `None` when no attached file matches.
+    fn current_text(&self, file_hint: &str, ctx: &Invocation) -> Option<(String, String)> {
+        let name_of = |t: &Target| t.path.rsplit('/').next().unwrap_or(&t.path).to_string();
+        let hint = file_hint.trim().trim_matches('`');
+        let active_path = ctx.editor().map(|e| e.path());
+        let index = if !hint.is_empty() {
+            self.targets.iter().position(|t| name_of(t) == hint || t.path.ends_with(hint) || hint.ends_with(&name_of(t)))
+        } else if self.targets.len() == 1 {
+            Some(0)
+        } else {
+            self.targets.iter().position(|t| Some(&t.path) == active_path.as_ref())
+        }?;
+        let target = &self.targets[index];
+        let name = name_of(target);
+        if let Some(text) = ctx.editor().filter(|e| e.path() == target.path).and_then(|e| e.document().ok()).map(|d| d.text) {
+            return Some((name, text));
+        }
+        if let Some(p) = ctx.project() {
+            let rel = match p.root() {
+                Ok(root) => target.path.strip_prefix(root.trim_end_matches('/')).map(|r| r.trim_start_matches('/').to_string()).unwrap_or_else(|| target.path.clone()),
+                Err(_) => target.path.clone(),
+            };
+            if let Ok(d) = p.document(&rel) {
+                return Some((name, d.text));
+            }
+        }
+        Some((name, target.original.clone()))
+    }
+
+    /// The IDE's diff viewer. For a code block of an attached file the left side is that file as it is now.
+    fn open_diff(&self, msg: &Value, ctx: &Invocation) {
+        let label = |k: &str, d: &str| Some(msg[k].as_str().filter(|s| !s.is_empty()).unwrap_or(d).to_string());
+        let mut left = msg["left"].as_str().unwrap_or("").to_string();
+        let mut file_name = msg["fileName"].as_str().unwrap_or("").to_string();
+        if let Some(hint) = msg["file"].as_str() {
+            match self.current_text(hint, ctx) {
+                Some((name, text)) => {
+                    left = text;
+                    file_name = name;
+                }
+                None if left.is_empty() => {
+                    self.post_error("Which file is this for? Put the file name on the line before the code block, or attach the file.");
+                    return;
+                }
+                None => {}
+            }
+        }
+        let diff = ContentDiff {
+            left,
+            right: msg["right"].as_str().unwrap_or("").to_string(),
+            left_label: label("leftLabel", "Current"),
+            right_label: label("rightLabel", "Proposed"),
+            title: Some(msg["title"].as_str().filter(|s| !s.is_empty()).unwrap_or(&file_name).to_string()),
+        };
+        let name = Some(file_name.as_str()).filter(|n| !n.is_empty());
+        if let Err(error) = host::open_diff(&diff, name) {
+            self.post_error(format!("Could not open the diff: {error}"));
+        }
+    }
+
     fn apply_one(&mut self, code: &str, force: bool, file_hint: &str, part: bool, ctx: &Invocation) -> Applied {
         if self.targets.is_empty() {
             return Applied::Failed("Attach a file or selection first, then ask for the change.".into());
@@ -2236,11 +2297,20 @@ impl Chat {
         if current.as_deref() != Some(base.as_str()) {
             // The file is not what was attached any more (you edited it, or undid an earlier apply).
             if !part_mode {
-                return Applied::Failed(format!(
-                    "{file_name} changed since you attached it. Use “Apply to the part”, which finds the code where it is now, or attach the file again."
-                ));
+                // A whole-file answer for a file that moved on: compare it with the file as it is now, after a confirm,
+                // because the lines it changes may include edits of the user's that the answer does not have.
+                if !force {
+                    return Applied::Held(
+                        format!(
+                            "{file_name} changed since you attached it (you edited it, or applied something already). \
+                             “Apply anyway” compares this answer with the file as it is now and changes only the lines that differ, \
+                             including edits of yours that are not in this answer. Press Diff first to check."
+                        ),
+                        false,
+                    );
+                }
             }
-            // A change to a part looks for its anchor in the text as it is now, so it can still be applied safely.
+            // Work on the text as it is now: a part finds its anchor there; a confirmed whole file is diffed against it.
             range = whole;
             base = document.text.clone();
             whole_file = true;
@@ -2546,6 +2616,7 @@ impl Chat {
                     let _ = host::open_url(url);
                 }
             }
+            "open-diff" => self.open_diff(&msg, ctx),
             "open-link" => {
                 // A link in an answer, clicked by the user: only plain web pages go to the browser.
                 let url = msg["url"].as_str().unwrap_or("");
